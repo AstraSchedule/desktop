@@ -66,6 +66,17 @@ let isAlwaysMinimized = false // 始终缩小状态
 // 明日课程预览：放学后（最后一个时间段结束、或整日没课）进入预览态
 // previewDay 非空表示正在展示那一天；endBannerText 非空表示该日改用结束横幅替代课表
 let previewDay = null
+// 过渡提示：key 记录已播放过提示的预览状态，token 用于丢弃过期的定时器回调，
+// running 表示容器当前被提示占用（此时 tick 的重绘必须让位）
+let previewPromptKey = null
+let previewPromptToken = 0
+let previewPromptRunning = false
+// 自然周没课时常驻显示的提示文案：此时没有目标日可切换，提示本身就是终态
+let previewPromptHeldText = null
+
+// 淡入淡出与单条提示的停留时长
+const PREVIEW_FADE_MS = 450
+const PREVIEW_PROMPT_HOLD_MS = 1100
 let endBannerActive = false
 // 自动任务下发的结束横幅文案（覆盖配置里的静态文案）
 let endBannerTextOverride = null
@@ -296,6 +307,15 @@ function buildScheduleHtml() {
 }
 
 function setScheduleClass() {
+    // 过渡提示播放期间容器归提示所有，tick 的重绘必须让位，
+    // 否则每秒一帧会把淡入中的提示直接擦成课表
+    if (previewPromptRunning) return
+    // 自然周没课：提示常驻，不再落回课表
+    if (previewPromptHeldText !== null) {
+        renderPreviewPromptLine(previewPromptHeldText)
+        setBanner();
+        return
+    }
     // 结束横幅：整块替换课表区域，居中且不滚动
     if (endBannerActive) {
         // classContainer 是 auto 宽度，直接换成横幅会缩到文案宽度。
@@ -314,6 +334,65 @@ function setScheduleClass() {
 
     // 使用统一规则设置 banner
     setBanner();
+}
+
+// 过渡提示播放：淡出课表 → 逐条淡入淡出提示 → 淡出提示 → 淡入目标内容。
+// 内容切换都发生在容器完全透明时，因此宽度/位置的变化不会露出生硬的跳变。
+function flickerClassContainer(toTransparent, ms) {
+    return new Promise(resolve => {
+        classContainer.style.transition = 'opacity ' + ms + 'ms ease'
+        // 强制一次重排，确保浏览器把上一帧的 opacity 作为过渡起点
+        void classContainer.offsetWidth
+        classContainer.style.opacity = toTransparent ? '0' : '1'
+        setTimeout(resolve, ms)
+    })
+}
+
+function renderPreviewPromptLine(line) {
+    classContainer.style.minWidth = ''
+    classContainer.innerHTML = '<div class="class previewPrompt"></div>'
+    const el = classContainer.querySelector('.previewPrompt')
+    if (el) el.textContent = line
+}
+
+// 播放当前预览状态的过渡提示。同一个预览状态只播放一次；
+// 播放前已存在的预览（如中途改配置）直接落终态，避免重播打断用户
+function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
+    if (!classContainer || previewPromptKey === stateKey) {
+        renderTarget()
+        return
+    }
+    previewPromptKey = stateKey
+    const token = ++previewPromptToken
+    previewPromptRunning = true
+
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+    // 提示之间的衔接：每条自身做「淡入 → 停留 → 淡出」，两条之间不留空窗
+    const runSequence = async () => {
+        try {
+            await flickerClassContainer(true, PREVIEW_FADE_MS)
+            for (let i = 0; i < lines.length; i++) {
+                if (token !== previewPromptToken) return
+                renderPreviewPromptLine(lines[i])
+                await flickerClassContainer(false, PREVIEW_FADE_MS)
+                await wait(PREVIEW_PROMPT_HOLD_MS)
+                if (token !== previewPromptToken) return
+                // 最后一条要常驻时不做淡出，它本身就是终态
+                if (keepLast && i === lines.length - 1) continue
+                await flickerClassContainer(true, PREVIEW_FADE_MS)
+            }
+        } catch (e) {
+            console.error('[Preview] prompt animation failed:', e)
+        }
+        if (token !== previewPromptToken) return
+        previewPromptRunning = false
+        // 常驻提示先登记再走正常重绘：setScheduleClass 会把课表位置换成该文案，
+        // 侧栏与 hasRenderedSchedule 等标志仍按常规路径更新，不必为它单开一套
+        if (keepLast) previewPromptHeldText = lines[lines.length - 1]
+        renderTarget()
+        flickerClassContainer(false, PREVIEW_FADE_MS)
+    }
+    return runSequence()
 }
 
 function setBackgroundDisplay() {
@@ -508,24 +587,44 @@ function rebuildScheduleData() {
 function tick(reset = false) {
     scheduleData = rebuildScheduleData()
     setCountdownerContent()
-    // 时间驱动的真实日程变化：只有它才需要重新拉取云端配置与天气
-    const previewKey = (endBannerActive ? 'end' : (previewDay ? String(previewDay.day) : 'none')) + '|' + (scheduleData.endBannerText || '')
+    // 时间驱动的真实日程变化：只有它才需要重新拉取云端配置与天气。
+    // 预览态必须带上目标日期：只用星期几会让两周后的同一个预览日被当成同一状态，
+    // 过渡提示就再也不会播了
+    const previewTag = endBannerActive ? 'end' :
+        (previewDay ? previewDay.day + '@' + (previewDay.date.getMonth() + 1) + '-' + previewDay.date.getDate() : 'none')
+    const previewKey = previewTag + '|' + (scheduleData.endBannerText || '')
     scheduleData.previewKey = previewKey
     const stateChanged = JSON.stringify(scheduleData.scheduleArray) !== JSON.stringify(lastScheduleData.scheduleArray) ||
         scheduleData.currentHighlight.index !== lastScheduleData.currentHighlight.index ||
         scheduleData.currentHighlight.fullName !== lastScheduleData.currentHighlight.fullName ||
         scheduleData.currentHighlight.type !== lastScheduleData.currentHighlight.type ||
         previewKey !== lastScheduleData.previewKey
+    // 放学后要播哪一类过渡提示（null 表示不该播）。必须在 stateChanged 判断之外求值：
+    // 离开「自然周没课」分支时，即使课表内容没变也必须把常驻文案清掉，
+    // 否则它会一直顶掉第二天的课表
+    const promptKind = !endBannerActive && scheduleData.isEndToday ? getPreviewPromptKind(previewDay) : null
+    if (promptKind !== 'weekend' && previewPromptHeldText !== null) {
+        previewPromptHeldText = null
+    }
     // reset 仅表示「要求重绘」（自动客户端配置下发、临时调课、窗口状态变化等）
     if (stateChanged || reset) {
-        setScheduleClass()
-        // 使用 requestAnimationFrame 确保 DOM 完全渲染后再计算位置
-        requestAnimationFrame(() => {
-            setCountdownerPosition()
-        })
-        setSidebar()
-        hasRenderedSchedule = true
-        setBackgroundDisplay()
+        const renderNow = () => {
+            setScheduleClass()
+            // 使用 requestAnimationFrame 确保 DOM 完全渲染后再计算位置
+            requestAnimationFrame(() => {
+                setCountdownerPosition()
+            })
+            setSidebar()
+            hasRenderedSchedule = true
+            setBackgroundDisplay()
+        }
+        // 放学后的过渡提示：先播提示再落课表。reset（配置下发/改课）不重播，
+        // 只有时间驱动的真实日程切换才走动画
+        if (promptKind && stateChanged && !reset) {
+            playPreviewPrompt(previewKey, getPreviewPromptLines(promptKind), renderNow, promptKind === 'weekend')
+        } else {
+            renderNow()
+        }
         // 同步课程状态给元旦解冻彩蛋窗口（上课时自动暂停播放）
         ipcRenderer.send('class-status-changed', {
             type: scheduleData.currentHighlight.type,

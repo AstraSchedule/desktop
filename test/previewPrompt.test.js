@@ -1,0 +1,200 @@
+'use strict'
+
+// 过渡提示动画回归测试：`playPreviewPrompt` 是异步序列（淡出 → 逐条提示 → 淡入课表），
+// 且用 token 丢弃过期回调。这里用假的 classContainer 与零延迟定时器直接驱动它，
+// 断言「提示逐条出现」与「被打断后不再回写」。运行：npm test
+
+const test = require('node:test')
+const assert = require('node:assert')
+const vm = require('node:vm')
+
+const {createClock, createStorage, createIpcStub, loadRendererScripts, plain, FIXED_NOW} = require('./support/vmEnv')
+
+function baseConfig() {
+    const dailyClass = {}
+    for (let day = 0; day < 7; day++) {
+        dailyClass[day] = {classList: ['语文'], timetable: '常日'}
+    }
+    return {
+        daily_class: dailyClass,
+        timetable: {'常日': {'08:00-08:40': 0}},
+        divider: {'常日': []},
+        subject_name: {语文: '语文'},
+    }
+}
+
+// 记录容器上发生的一切：innerHTML、opacity、以及每次 querySelector 拿到的提示节点
+function makeContainer() {
+    const log = []
+    const el = {textContent: ''}
+    const container = {
+        log,
+        el,
+        style: {
+            set transition(v) { log.push('transition:' + v) },
+            get transition() { return '' },
+            set opacity(v) { log.push('opacity:' + v) },
+            get opacity() { return '' },
+            set minWidth(v) { log.push('minWidth:' + v) },
+            get minWidth() { return '' },
+        },
+        offsetWidth: 100,
+        set innerHTML(v) { this._html = v; log.push('html:' + v) },
+        get innerHTML() { return this._html || '' },
+        querySelector() { return el },
+    }
+    return {container, el, log}
+}
+
+function load(container) {
+    const clock = createClock(FIXED_NOW)
+    const ipc = createIpcStub()
+    const {context} = loadRendererScripts({
+        clock,
+        storage: createStorage(),
+        config: baseConfig(),
+        ipc,
+        sandbox: {
+            // 动画在测试里不需要真实等待：把定时器压成微任务即可
+            setTimeout: (fn) => { Promise.resolve().then(fn); return 0 },
+            // renderer.js 的 classContainer 由 initDom 从 DOM 取，这里直接接上假容器
+            __container: container,
+            // tick 末尾用 $.extend 做状态快照，这里给最小的深拷贝实现即可
+            $: {
+                extend(_deep, target, source) {
+                    return Object.assign(target || {}, source || {})
+                }
+            },
+        },
+    })
+    vm.runInContext('classContainer = __container', context)
+    return context
+}
+
+test('过渡提示逐条播放，播完才落到目标内容', async () => {
+    const {container, el, log} = makeContainer()
+    const context = load(container)
+    const rendered = []
+    await context.playPreviewPrompt('k1', ['明日课程如下：', '请提前准备'], () => rendered.push('target'))
+
+    // 提示行必须走 previewPrompt 样式（居中、不换行），否则会按普通课程格排版
+    assert.strictEqual(/html:.*previewPrompt/.test(log.join('\n')), true, '提示行走 previewPrompt 样式')
+    assert.strictEqual(el.textContent, '请提前准备', '最后一条提示由后写入的那行决定')
+    assert.deepStrictEqual(rendered, ['target'], '目标内容在序列结束后只渲染一次')
+    // 首尾都是「容器不透明」，中间至少发生过一次淡出
+    assert.strictEqual(log.includes('opacity:0'), true, '必须有淡出')
+    assert.strictEqual(log[log.length - 1], 'opacity:1', '结束时容器恢复不透明')
+})
+
+test('同一预览状态不重复播放，直接落终态', async () => {
+    const {container, log} = makeContainer()
+    const context = load(container)
+    const rendered = []
+    await context.playPreviewPrompt('same', ['A'], () => rendered.push('first'))
+    const logLength = log.length
+
+    await context.playPreviewPrompt('same', ['A'], () => rendered.push('second'))
+
+    assert.deepStrictEqual(rendered, ['first', 'second'])
+    assert.strictEqual(log.length, logLength, '重复状态不应再驱动动画')
+})
+
+// issue #72 补充说明：自然周没课时不替换课表，当日课程仍显示为「已结束」（灰字）。
+// 该分支不播提示、不做预览，全部课程项都必须是灰字，不能残留白字。
+test('自然周没课：当日课表全部按已结束灰字渲染', () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    vm.runInContext(
+        'scheduleData = {scheduleArray: ["语文", "数学"], divider: [], currentHighlight: {index: 1, isEnd: true, type: "upcoming"}}',
+        context
+    )
+
+    const html = context.buildScheduleHtml()
+
+    const grey = (html.match(/rgba\(166,166,166\)/g) || []).length
+    assert.strictEqual(grey, 2, '两节课都应为灰字')
+    assert.strictEqual(/class="class">/.test(html), false, '不得残留默认白字课程项')
+})
+
+// issue #72 第 3 条评论「自然周没课：保持 🎉周末愉快」：
+// 该分支没有可切换的目标日，最后一条提示必须常驻，不能被课表覆盖。
+test('自然周没课：最后一条提示常驻，不落回课表', async () => {
+    const {container, el} = makeContainer()
+    const context = load(container)
+    const rendered = []
+
+    await context.playPreviewPrompt('weekend', ['🎉周末愉快'], () => rendered.push('target'), true)
+
+    assert.deepStrictEqual(rendered, ['target'], '常驻分支仍要走正常重绘路径')
+    assert.strictEqual(el.textContent, '🎉周末愉快', '容器最终留在提示文案上')
+
+    // 之后的 tick 重绘必须继续让位给常驻提示
+    vm.runInContext('scheduleData = {scheduleArray: ["语文"], divider: [], currentHighlight: {index: 0}}', context)
+    context.setScheduleClass()
+    assert.strictEqual(el.textContent, '🎉周末愉快', '重绘不得覆盖常驻提示')
+})
+
+test('离开周末分支后常驻提示被 tick 清除', () => {
+    const {container, el} = makeContainer()
+    const context = load(container)
+    // 把绘制副作用换成空实现，只观察 tick 对常驻文案的清理决策
+    vm.runInContext(
+        'previewPromptHeldText = "🎉周末愉快";' +
+        'setCountdownerContent = () => {};' +
+        'setScheduleClass = () => {};' +
+        'setSidebar = () => {};' +
+        'setBackgroundDisplay = () => {};' +
+        'requestAnimationFrame = () => 0;' +
+        'ipcRenderer.send = () => {};' +
+        // 有目标日的预览态：明天有课（必须同时写全局 previewDay，否则 tick 仍判成周末分支）
+        'refreshPreviewState = () => {' +
+        '    previewDay = {day: 3, date: new Date(2026, 8, 16), offset: 1};' +
+        '    endBannerActive = false;' +
+        '    return {scheduleArray: ["语文"], divider: [], currentHighlight: {index: 0}, isEndToday: true, endBannerText: ""};' +
+        '};' +
+        'getScheduleData = () => ({scheduleArray: ["语文"], divider: [], currentHighlight: {index: 0}, nextScheduleName: null})',
+        context
+    )
+
+    context.tick()
+
+    assert.strictEqual(vm.runInContext('previewPromptHeldText', context), null, '离开周末分支必须清掉常驻文案')
+    assert.notStrictEqual(vm.runInContext('previewPromptKey', context), 'weekend', '不应沿用周末分支的播放状态')
+})
+
+// 预览状态 key 必须包含目标日期：只用星期几会让两周后的同一个预览日被判成同一状态，
+// 过渡提示从此不再播放（用户每周都会遇到一次）
+test('预览状态 key 区分不同周的同一天', () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    const keys = []
+    for (const dayOfMonth of [16, 23]) {
+        vm.runInContext(
+            'setCountdownerContent = () => {}; setScheduleClass = () => {}; setSidebar = () => {};' +
+            'setBackgroundDisplay = () => {}; requestAnimationFrame = () => 0; ipcRenderer.send = () => {};' +
+            'refreshPreviewState = () => {' +
+            '    previewDay = {day: 3, date: new Date(2026, 8, ' + dayOfMonth + '), offset: 1};' +
+            '    endBannerActive = false;' +
+            '    return {scheduleArray: ["语文"], divider: [], currentHighlight: {index: 0}, isEndToday: true, endBannerText: ""};' +
+            '};',
+            context
+        )
+        context.tick()
+        keys.push(vm.runInContext('scheduleData.previewKey', context))
+    }
+
+    assert.notStrictEqual(plain(keys)[0], plain(keys)[1], '不同日期的同一星期必须产生不同的预览 key')
+})
+
+test('被打断的旧序列不再回写：新序列接管容器', async () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    const rendered = []
+
+    const first = context.playPreviewPrompt('k1', ['旧提示', '旧提示2'], () => rendered.push('old'))
+    // 紧接着起一轮新序列：旧序列的后续帧都带过期 token，必须全部放弃
+    const second = context.playPreviewPrompt('k2', ['新提示'], () => rendered.push('new'))
+    await Promise.all([first, second])
+
+    assert.deepStrictEqual(rendered, ['new'], '只有新序列能落到终态，旧序列不得再渲染')
+})

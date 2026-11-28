@@ -89,6 +89,18 @@
     white-space: nowrap;
 }
 
+/* 过渡提示：播放期间容器的内容都是这句提示，与课表同字号、白色、居中不换行。
+   容器的淡入淡出由 JS 内联设置 transition，这里只管排版。 */
+.previewPrompt {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    color: rgba(255, 255, 255, 1);
+    white-space: nowrap;
+}
+
 .upcoming {
     color: rgba(0, 255, 10, 1);
     animation: highlightUpcoming 1.5s;

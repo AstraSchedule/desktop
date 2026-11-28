@@ -90,6 +90,33 @@ function dayHasClass(dayOfWeek) {
     return !!daily && daily.timetable !== NO_CLASS_TIMETABLE;
 }
 
+// 明日课程预览的过渡提示：客户端内置兜底文案，网页端可覆盖。
+// 每项支持多行，一行一条，按顺序播放。
+const PREVIEW_PROMPT_DEFAULTS = {
+    tomorrow: '明日课程如下：',
+    crossday: '跨天有课：',
+    weekend: '🎉周末愉快'
+}
+
+const PREVIEW_PROMPT_KEYS = {
+    tomorrow: 'preview_prompt_tomorrow',
+    crossday: 'preview_prompt_crossday',
+    weekend: 'preview_prompt_weekend'
+}
+
+// 取某类过渡提示的分行文案：配置留空时回落到内置默认，保证未配置也有提示
+function getPreviewPromptLines(kind) {
+    const raw = scheduleConfig[PREVIEW_PROMPT_KEYS[kind]]
+    const text = typeof raw === 'string' && raw.trim() !== '' ? raw : PREVIEW_PROMPT_DEFAULTS[kind]
+    return String(text).split(/\r?\n/).map(line => line.trim()).filter(line => line !== '')
+}
+
+// 预览分支：明天有课 / 跨天有课（明天没课、之后有课）/ 自然周没课
+function getPreviewPromptKind(preview) {
+    if (!preview) return 'weekend'
+    return preview.offset === 1 ? 'tomorrow' : 'crossday'
+}
+
 // 明日课程预览的目标日：从明天起在服务端下发的 7 天窗口（当日算起共 7 天）内，
 // 取第一个有课的日子。找不到就返回 null——此时只隐藏倒计时，课表与日期维持当天不变。
 function findPreviewDay(now, todayDay) {
@@ -98,7 +125,8 @@ function findPreviewDay(now, todayDay) {
         if (!dayHasClass(day)) continue;
         const date = new Date(now.getTime());
         date.setDate(date.getDate() + offset);
-        return {day: day, date: date};
+        // offset 决定过渡提示走「明日有课」还是「跨天有课」分支
+        return {day: day, date: date, offset: offset};
     }
     return null;
 }

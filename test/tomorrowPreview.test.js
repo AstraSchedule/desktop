@@ -119,3 +119,37 @@ test('跨自然周：周日放学预览下周一课表', () => {
     assert.strictEqual(preview.day, 1, '跨过自然周界落到下周一')
     assert.strictEqual(new Date(preview.date).getDate(), 21)
 })
+
+// 过渡提示分支：offset 决定提示走「明日课程如下」还是「跨天有课」，
+// 没有任何目标日时走周末分支——三条文案各不相同，取错分支用户会看到错误提示。
+test('过渡提示分支：明天有课走明日分支，跳天走跨天分支', () => {
+    const {context} = setup(FIXED_NOW, buildConfig())
+
+    const crossday = plain(context.findPreviewDay(new Date(FIXED_NOW), 2))
+    assert.strictEqual(crossday.offset, 2, '周三没课，跳到周四即 offset=2，属于跨天分支')
+    // 造一个明天就有课的配置：把周三改成有课
+    const nextDayConfig = buildConfig()
+    nextDayConfig.daily_class[3] = {classList: ['语文'], timetable: '常日'}
+    const nextDay = setup(FIXED_NOW, nextDayConfig)
+    const preview = plain(nextDay.context.findPreviewDay(new Date(FIXED_NOW), 2))
+    assert.strictEqual(preview.offset, 1, '明天有课时 offset=1')
+    assert.strictEqual(nextDay.context.getPreviewPromptKind(preview), 'tomorrow')
+    assert.strictEqual(context.getPreviewPromptKind(context.findPreviewDay(new Date(FIXED_NOW), 2)), 'crossday')
+    assert.strictEqual(context.getPreviewPromptKind(null), 'weekend')
+})
+
+test('过渡提示文案：未配置时用内置默认，多行按行拆成多条', () => {
+    const {context} = setup(FIXED_NOW, buildConfig())
+
+    assert.deepStrictEqual(plain(context.getPreviewPromptLines('tomorrow')), ['明日课程如下：'])
+    assert.deepStrictEqual(plain(context.getPreviewPromptLines('crossday')), ['跨天有课：'])
+    assert.deepStrictEqual(plain(context.getPreviewPromptLines('weekend')), ['🎉周末愉快'])
+
+    context.scheduleConfig.preview_prompt_tomorrow = '明日课程如下：\n请提前准备'
+    assert.deepStrictEqual(plain(context.getPreviewPromptLines('tomorrow')), ['明日课程如下：', '请提前准备'])
+
+    // 纯空行的配置要回落到默认，不能播出一条空提示
+    context.scheduleConfig.preview_prompt_tomorrow = '  \n  '
+    assert.deepStrictEqual(plain(context.getPreviewPromptLines('tomorrow')), ['明日课程如下：'])
+})
+
