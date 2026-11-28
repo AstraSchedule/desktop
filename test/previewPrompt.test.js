@@ -272,6 +272,51 @@ test('播放中跨日（普通 tick 且状态变化）也取消旧序列', async
     assert.strictEqual(vm.runInContext('previewPromptRunning', context), false)
 })
 
+// CodeRabbit 复审第四个问题：去重分支（同一状态键）原先返回 undefined，
+// 调用方对它 .catch() 会抛 TypeError，连带打断 tick 尾部的状态快照与上报。
+test('同一状态键重复调用返回可 catch 的 Promise', async () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    const rendered = []
+
+    const first = context.playPreviewPrompt('same', ['A'], () => rendered.push('first'))
+    await first
+    const second = context.playPreviewPrompt('same', ['A'], () => rendered.push('second'))
+
+    assert.strictEqual(typeof second?.then, 'function', '去重分支必须返回 thenable')
+    await second
+    assert.deepStrictEqual(rendered, ['first', 'second'])
+})
+
+// CodeRabbit 指出的完整场景：最后一节课后有两个文本时段，切换时段只改 fullName，
+// previewKey 仍是 none|（无预览目标、无结束横幅）。此时 tick 必须正常走完，
+// 不得因 playPreviewPrompt 返回 undefined 而抛错中断状态上报。
+test('文本时段切换时 tick 不因去重分支抛错', () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    let label = '晚自习'
+    const sent = []
+    vm.runInContext(
+        'setCountdownerContent = () => {}; setScheduleClass = () => {}; setSidebar = () => {};' +
+        'setBackgroundDisplay = () => {}; requestAnimationFrame = () => 0;' +
+        'ipcRenderer.send = (ch) => __sent.push(ch);' +
+        'refreshPreviewState = () => {' +
+        '    previewDay = null; endBannerActive = false;' +
+        '    return {scheduleArray: ["语文"], divider: [], ' +
+        '        currentHighlight: {index: 0, type: "upcoming", fullName: __label}, isEndToday: true, endBannerText: ""};' +
+        '};',
+        context
+    )
+    context.__sent = sent
+    context.__label = label
+
+    assert.doesNotThrow(() => context.tick(), '首次 tick 不得抛错')
+    // 切换文本时段：fullName 变，previewKey 不变 → 走去重分支
+    context.__label = '就寝'
+    assert.doesNotThrow(() => context.tick(), '状态键重复时 tick 不得抛错')
+    assert.ok(sent.includes('schedule-status'), '状态上报必须照常发出')
+})
+
 test('被打断的旧序列不再回写：新序列接管容器', async () => {
     const {container} = makeContainer()
     const context = load(container)

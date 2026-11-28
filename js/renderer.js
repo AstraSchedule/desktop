@@ -359,9 +359,11 @@ function renderPreviewPromptLine(line) {
 // 播放当前预览状态的过渡提示。同一个预览状态只播放一次；
 // 播放前已存在的预览（如中途改配置）直接落终态，避免重播打断用户
 function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
+    // 早退分支也必须返回 Promise：调用方统一 .catch() 收口，
+    // 返回 undefined 会在状态键重复时抛 TypeError，把 tick 尾部的状态上报一起打断
     if (!classContainer || previewPromptKey === stateKey) {
         renderTarget()
-        return
+        return Promise.resolve()
     }
     previewPromptKey = stateKey
     const token = ++previewPromptToken
