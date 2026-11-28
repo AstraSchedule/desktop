@@ -341,8 +341,9 @@ function setScheduleClass() {
 function flickerClassContainer(toTransparent, ms) {
     return new Promise(resolve => {
         classContainer.style.transition = 'opacity ' + ms + 'ms ease'
-        // 强制一次重排，确保浏览器把上一帧的 opacity 作为过渡起点
-        void classContainer.offsetWidth
+        // 强制一次重排：读取布局属性即可让浏览器结算样式，
+        // 确保下面的 opacity 变更以「上一帧的值」为过渡起点
+        classContainer.offsetWidth // NOSONAR: 有意丢弃返回值，只为触发重排
         classContainer.style.opacity = toTransparent ? '0' : '1'
         setTimeout(resolve, ms)
     })
@@ -367,32 +368,39 @@ function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
     previewPromptRunning = true
 
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-    // 提示之间的衔接：每条自身做「淡入 → 停留 → 淡出」，两条之间不留空窗
-    const runSequence = async () => {
-        try {
-            await flickerClassContainer(true, PREVIEW_FADE_MS)
-            for (let i = 0; i < lines.length; i++) {
-                if (token !== previewPromptToken) return
-                renderPreviewPromptLine(lines[i])
-                await flickerClassContainer(false, PREVIEW_FADE_MS)
-                await wait(PREVIEW_PROMPT_HOLD_MS)
-                if (token !== previewPromptToken) return
-                // 最后一条要常驻时不做淡出，它本身就是终态
-                if (keepLast && i === lines.length - 1) continue
-                await flickerClassContainer(true, PREVIEW_FADE_MS)
-            }
-        } catch (e) {
-            console.error('[Preview] prompt animation failed:', e)
+    // 单条提示：淡入 → 停留 → 淡出（最后一条要常驻时留在淡入态）
+    const playLine = async (line, isLast) => {
+        renderPreviewPromptLine(line)
+        await flickerClassContainer(false, PREVIEW_FADE_MS)
+        await wait(PREVIEW_PROMPT_HOLD_MS)
+        if (keepLast && isLast) return
+        await flickerClassContainer(true, PREVIEW_FADE_MS)
+    }
+    // 提示之间的衔接：每条自身做完整淡入淡出，两条之间不留空窗
+    const runLines = async () => {
+        for (let i = 0; i < lines.length; i++) {
+            if (token !== previewPromptToken) return false
+            await playLine(lines[i], i === lines.length - 1)
         }
+        return true
+    }
+    const finish = async () => {
         if (token !== previewPromptToken) return
         previewPromptRunning = false
         // 常驻提示先登记再走正常重绘：setScheduleClass 会把课表位置换成该文案，
         // 侧栏与 hasRenderedSchedule 等标志仍按常规路径更新，不必为它单开一套
         if (keepLast) previewPromptHeldText = lines[lines.length - 1]
         renderTarget()
-        flickerClassContainer(false, PREVIEW_FADE_MS)
+        await flickerClassContainer(false, PREVIEW_FADE_MS)
     }
-    return runSequence()
+    return (async () => {
+        try {
+            await flickerClassContainer(true, PREVIEW_FADE_MS)
+            if (await runLines()) await finish()
+        } catch (e) {
+            console.error('[Preview] prompt animation failed:', e)
+        }
+    })()
 }
 
 function setBackgroundDisplay() {
@@ -584,28 +592,41 @@ function rebuildScheduleData() {
     return data
 }
 
+// 预览状态指纹：时间驱动的重绘与提示去重都以它为判据。
+// 必须带上目标日期——只用星期几会让两周后的同一个预览日被当成同一状态而不再播提示
+function buildPreviewKey() {
+    let previewTag = 'none'
+    if (endBannerActive) previewTag = 'end'
+    else if (previewDay) {
+        const date = previewDay.date
+        previewTag = previewDay.day + '@' + (date.getMonth() + 1) + '-' + date.getDate()
+    }
+    return previewTag + '|' + (scheduleData.endBannerText || '')
+}
+
+function scheduleStateChanged(previewKey) {
+    if (JSON.stringify(scheduleData.scheduleArray) !== JSON.stringify(lastScheduleData.scheduleArray)) return true
+    if (scheduleData.currentHighlight.index !== lastScheduleData.currentHighlight.index) return true
+    if (scheduleData.currentHighlight.fullName !== lastScheduleData.currentHighlight.fullName) return true
+    if (scheduleData.currentHighlight.type !== lastScheduleData.currentHighlight.type) return true
+    return previewKey !== lastScheduleData.previewKey
+}
+
+// 放学后要播哪一类过渡提示（null 表示不该播）。离开「自然周没课」分支时
+// 立刻清掉常驻文案——它必须独立于 stateChanged 判定，否则会一直顶掉第二天的课表
+function syncPreviewPromptKind() {
+    const kind = !endBannerActive && scheduleData.isEndToday ? getPreviewPromptKind(previewDay) : null
+    if (kind !== 'weekend' && previewPromptHeldText !== null) previewPromptHeldText = null
+    return kind
+}
+
 function tick(reset = false) {
     scheduleData = rebuildScheduleData()
     setCountdownerContent()
-    // 时间驱动的真实日程变化：只有它才需要重新拉取云端配置与天气。
-    // 预览态必须带上目标日期：只用星期几会让两周后的同一个预览日被当成同一状态，
-    // 过渡提示就再也不会播了
-    const previewTag = endBannerActive ? 'end' :
-        (previewDay ? previewDay.day + '@' + (previewDay.date.getMonth() + 1) + '-' + previewDay.date.getDate() : 'none')
-    const previewKey = previewTag + '|' + (scheduleData.endBannerText || '')
+    const previewKey = buildPreviewKey()
     scheduleData.previewKey = previewKey
-    const stateChanged = JSON.stringify(scheduleData.scheduleArray) !== JSON.stringify(lastScheduleData.scheduleArray) ||
-        scheduleData.currentHighlight.index !== lastScheduleData.currentHighlight.index ||
-        scheduleData.currentHighlight.fullName !== lastScheduleData.currentHighlight.fullName ||
-        scheduleData.currentHighlight.type !== lastScheduleData.currentHighlight.type ||
-        previewKey !== lastScheduleData.previewKey
-    // 放学后要播哪一类过渡提示（null 表示不该播）。必须在 stateChanged 判断之外求值：
-    // 离开「自然周没课」分支时，即使课表内容没变也必须把常驻文案清掉，
-    // 否则它会一直顶掉第二天的课表
-    const promptKind = !endBannerActive && scheduleData.isEndToday ? getPreviewPromptKind(previewDay) : null
-    if (promptKind !== 'weekend' && previewPromptHeldText !== null) {
-        previewPromptHeldText = null
-    }
+    const stateChanged = scheduleStateChanged(previewKey)
+    const promptKind = syncPreviewPromptKind()
     // reset 仅表示「要求重绘」（自动客户端配置下发、临时调课、窗口状态变化等）
     if (stateChanged || reset) {
         const renderNow = () => {
@@ -621,7 +642,10 @@ function tick(reset = false) {
         // 放学后的过渡提示：先播提示再落课表。reset（配置下发/改课）不重播，
         // 只有时间驱动的真实日程切换才走动画
         if (promptKind && stateChanged && !reset) {
+            // 提示是纯视觉的旁路序列，不必阻塞 tick 的其余工作；
+            // 但必须挂上 catch，否则动画异常会变成未处理的 rejection
             playPreviewPrompt(previewKey, getPreviewPromptLines(promptKind), renderNow, promptKind === 'weekend')
+                .catch(e => console.error('[Preview] prompt sequence failed:', e))
         } else {
             renderNow()
         }

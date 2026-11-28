@@ -123,7 +123,7 @@ function findPreviewDay(now, todayDay) {
     for (let offset = 1; offset <= 6; offset++) {
         const day = (todayDay + offset) % 7;
         if (!dayHasClass(day)) continue;
-        const date = new Date(now.getTime());
+        const date = new Date(now);
         date.setDate(date.getDate() + offset);
         // offset 决定过渡提示走「明日有课」还是「跨天有课」分支
         return {day: day, date: date, offset: offset};
