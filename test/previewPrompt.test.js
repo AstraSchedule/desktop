@@ -246,6 +246,32 @@ test('配置下发（applyNewConfig）取消在飞的提示序列', async () => 
     assert.strictEqual(vm.runInContext('previewPromptRunning', context), false)
 })
 
+// CodeRabbit 复审第三个问题：常驻提示播放期间跨到次日，走的是普通 tick（非 reset）。
+// 若只在 reset 时取消，旧序列结束时仍会把过期文案写回，而后续 tick 不再重绘。
+test('播放中跨日（普通 tick 且状态变化）也取消旧序列', async () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    vm.runInContext(
+        'setCountdownerContent = () => {}; setScheduleClass = () => {}; setSidebar = () => {};' +
+        'setBackgroundDisplay = () => {}; requestAnimationFrame = () => 0; ipcRenderer.send = () => {};' +
+        'refreshPreviewState = () => {' +
+        '    previewDay = null; endBannerActive = false;' +
+        // 次日早晨：已不是放学态，因此不会启动新的提示序列
+        '    return {scheduleArray: [__day], divider: [], currentHighlight: {index: 0}, isEndToday: false, endBannerText: ""};' +
+        '};',
+        context
+    )
+
+    const sequence = context.playPreviewPrompt('weekend', ['🎉周末愉快'], () => {}, true)
+    // 跨日：课表内容变了，普通 tick（reset=false）也会 stateChanged
+    vm.runInContext('__day = "数学"', context)
+    context.tick()
+    await sequence
+
+    assert.strictEqual(vm.runInContext('previewPromptHeldText', context), null, '跨日后不得写回过期文案')
+    assert.strictEqual(vm.runInContext('previewPromptRunning', context), false)
+})
+
 test('被打断的旧序列不再回写：新序列接管容器', async () => {
     const {container} = makeContainer()
     const context = load(container)

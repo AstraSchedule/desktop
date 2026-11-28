@@ -645,10 +645,10 @@ function tick(reset = false) {
     scheduleData.previewKey = previewKey
     const stateChanged = scheduleStateChanged(previewKey)
     const promptKind = syncPreviewPromptKind()
-    // reset 仅表示「要求重绘」（自动客户端配置下发、临时调课、窗口状态变化等）。
-    // 它同时意味着外部状态已变，在飞的提示序列必须立刻作废：
-    // 序列自己的结束逻辑会把播放时的旧文案当成终态写回去
-    if (reset) cancelPreviewPromptSequence()
+    // 只要状态变了（含 reset：配置下发、临时调课、窗口状态变化），在飞的提示序列就过期了。
+    // 不能只看 reset：放学提示播放途中跨到次日属于普通 tick，旧序列结束时会按旧配置
+    // 把常驻文案写回去，而后续 tick 因 stateChanged 为假不再重绘，界面就停在过期文案上
+    if (reset || stateChanged) cancelPreviewPromptSequence()
     if (stateChanged || reset) {
         const renderNow = () => {
             setScheduleClass()
