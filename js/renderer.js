@@ -362,6 +362,11 @@ function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
     // 早退分支也必须返回 Promise：调用方统一 .catch() 收口，
     // 返回 undefined 会在状态键重复时抛 TypeError，把 tick 尾部的状态上报一起打断
     if (!classContainer || previewPromptKey === stateKey) {
+        // 状态键相同说明这条提示播过，但它可能播到一半被取消（如课间文本标签切换），
+        // 常驻文案还没登记。此时直接重绘课表会把该分支该有的提示弄丢，需在这里补回来
+        if (keepLast && previewPromptHeldText === null) {
+            previewPromptHeldText = lines[lines.length - 1]
+        }
         renderTarget()
         return Promise.resolve()
     }

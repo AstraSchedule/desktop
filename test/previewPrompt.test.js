@@ -317,6 +317,33 @@ test('文本时段切换时 tick 不因去重分支抛错', () => {
     assert.ok(sent.includes('schedule-status'), '状态上报必须照常发出')
 })
 
+// CodeRabbit 第五轮：周末提示播放途中切换课间文本标签，序列被取消、常驻文案尚未登记；
+// 若状态键不变，去重分支只会重绘课表，界面就丢了「🎉周末愉快」。
+// 这里保留真实的 setScheduleClass()，断言容器最终内容确实是常驻提示。
+test('播放中切换文本时段后仍显示常驻提示', async () => {
+    const {container, el} = makeContainer()
+    const context = load(container)
+    vm.runInContext(
+        'setCountdownerContent = () => {}; setSidebar = () => {};' +
+        'setBackgroundDisplay = () => {}; requestAnimationFrame = () => 0; ipcRenderer.send = () => {};' +
+        'refreshPreviewState = () => {' +
+        '    previewDay = null; endBannerActive = false;' +
+        '    return {scheduleArray: ["语文"], divider: [], ' +
+        '        currentHighlight: {index: 0, type: "upcoming", fullName: __label}, isEndToday: true, endBannerText: ""};' +
+        '};',
+        context
+    )
+    context.__label = '晚自习'
+
+    const sequence = context.playPreviewPrompt('none|', ['🎉周末愉快'], () => {}, true)
+    // 换课间文本标签：fullName 变、previewKey 仍为 none|
+    context.__label = '就寝'
+    context.tick()
+    await sequence
+
+    assert.strictEqual(el.textContent, '🎉周末愉快', '容器最终必须显示常驻提示')
+})
+
 test('被打断的旧序列不再回写：新序列接管容器', async () => {
     const {container} = makeContainer()
     const context = load(container)
