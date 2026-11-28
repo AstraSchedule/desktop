@@ -186,6 +186,31 @@ test('预览状态 key 区分不同周的同一天', () => {
     assert.notStrictEqual(plain(keys)[0], plain(keys)[1], '不同日期的同一星期必须产生不同的预览 key')
 })
 
+// CodeRabbit 复审指出的场景：常驻提示播放期间发生 tick(true)（配置更新/临时调课），
+// 旧序列结束时不得把播放时的旧文案写回 previewPromptHeldText，
+// 否则后续 tick 因 stateChanged 为假不再重绘，界面会一直停在过期文案上。
+test('播放中 tick(true) 取消旧序列，不写回过期常驻文案', async () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    vm.runInContext(
+        'setCountdownerContent = () => {}; setScheduleClass = () => {}; setSidebar = () => {};' +
+        'setBackgroundDisplay = () => {}; requestAnimationFrame = () => 0; ipcRenderer.send = () => {};' +
+        'refreshPreviewState = () => {' +
+        '    previewDay = null; endBannerActive = false;' +
+        '    return {scheduleArray: ["语文"], divider: [], currentHighlight: {index: 0}, isEndToday: true, endBannerText: ""};' +
+        '};',
+        context
+    )
+
+    const sequence = context.playPreviewPrompt('weekend', ['🎉周末愉快'], () => {}, true)
+    // 序列还没播完，外部状态变化（取消失效）
+    context.tick(true)
+    await sequence
+
+    assert.strictEqual(vm.runInContext('previewPromptHeldText', context), null, '过期文案不得写回')
+    assert.strictEqual(vm.runInContext('previewPromptRunning', context), false, '播放态必须复位')
+})
+
 test('被打断的旧序列不再回写：新序列接管容器', async () => {
     const {container} = makeContainer()
     const context = load(container)

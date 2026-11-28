@@ -612,6 +612,14 @@ function scheduleStateChanged(previewKey) {
     return previewKey !== lastScheduleData.previewKey
 }
 
+// 取消在飞的提示序列：换 token 让旧序列的每一帧都作废，并把容器交还给常规绘制。
+// 配置更新、临时调课等 tick(true) 事件必须走这里——否则旧序列结束时会把
+// 已经过期的常驻文案写回去，而随后的 tick 因 stateChanged 为假不再重绘，界面就卡住
+function cancelPreviewPromptSequence() {
+    previewPromptToken++
+    previewPromptRunning = false
+}
+
 // 放学后要播哪一类过渡提示（null 表示不该播）。离开「自然周没课」分支时
 // 立刻清掉常驻文案——它必须独立于 stateChanged 判定，否则会一直顶掉第二天的课表
 function syncPreviewPromptKind() {
@@ -627,7 +635,10 @@ function tick(reset = false) {
     scheduleData.previewKey = previewKey
     const stateChanged = scheduleStateChanged(previewKey)
     const promptKind = syncPreviewPromptKind()
-    // reset 仅表示「要求重绘」（自动客户端配置下发、临时调课、窗口状态变化等）
+    // reset 仅表示「要求重绘」（自动客户端配置下发、临时调课、窗口状态变化等）。
+    // 它同时意味着外部状态已变，在飞的提示序列必须立刻作废：
+    // 序列自己的结束逻辑会把播放时的旧文案当成终态写回去
+    if (reset) cancelPreviewPromptSequence()
     if (stateChanged || reset) {
         const renderNow = () => {
             setScheduleClass()
