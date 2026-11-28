@@ -368,11 +368,14 @@ function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
     previewPromptRunning = true
 
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-    // 单条提示：淡入 → 停留 → 淡出（最后一条要常驻时留在淡入态）
+    // 单条提示：淡入 → 停留 → 淡出（最后一条要常驻时留在淡入态）。
+    // 每个 await 之后都要复核 token：序列被取消后不得再改容器的透明度
     const playLine = async (line, isLast) => {
         renderPreviewPromptLine(line)
         await flickerClassContainer(false, PREVIEW_FADE_MS)
+        if (token !== previewPromptToken) return
         await wait(PREVIEW_PROMPT_HOLD_MS)
+        if (token !== previewPromptToken) return
         if (keepLast && isLast) return
         await flickerClassContainer(true, PREVIEW_FADE_MS)
     }
@@ -618,6 +621,13 @@ function scheduleStateChanged(previewKey) {
 function cancelPreviewPromptSequence() {
     previewPromptToken++
     previewPromptRunning = false
+    // 取消可能发生在淡出途中，此时容器是透明的；必须立刻恢复不透明并撤掉
+    // 内联 transition，否则紧随其后的常规重绘会画在透明容器里。
+    // DOM 未就绪时容器可能还没有 style，这里必须容忍——配置早到的场景正走这条路
+    if (classContainer?.style) {
+        classContainer.style.transition = ''
+        classContainer.style.opacity = '1'
+    }
 }
 
 // 放学后要播哪一类过渡提示（null 表示不该播）。离开「自然周没课」分支时
@@ -1207,6 +1217,9 @@ function recomputeWeatherWarnFromLast() {
 }
 
 function applyNewConfig(arg) {
+    // 配置下发不走 tick：在飞的提示序列必须在这里作废，
+    // 否则它结束时会写回按旧配置播出的常驻文案
+    cancelPreviewPromptSequence()
     // 云端下发的配置仅在当前会话生效，不写入本地用户配置
     // 保留本地调试输入值，避免被云端配置覆盖
     if (arg && !('debug_input_value' in arg)) {

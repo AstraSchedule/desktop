@@ -211,6 +211,41 @@ test('播放中 tick(true) 取消旧序列，不写回过期常驻文案', async
     assert.strictEqual(vm.runInContext('previewPromptRunning', context), false, '播放态必须复位')
 })
 
+// CodeRabbit 复审第二个问题：取消发生在淡出途中时，容器会停在 opacity:0，
+// 之后的常规重绘全部画在透明容器里——必须恢复到不透明并撤掉内联 transition。
+test('取消在淡出途中会恢复容器透明度', async () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    const opacities = []
+    Object.defineProperty(container.style, 'opacity', {
+        get() { return this._opacity ?? '' },
+        set(v) { this._opacity = v; opacities.push(v) },
+        configurable: true,
+    })
+
+    // 让淡出永远不 resolve，模拟「淡出进行中」再取消
+    vm.runInContext('setTimeout = () => 0', context)
+    context.playPreviewPrompt('weekend', ['🎉周末愉快'], () => {}, true)
+    context.cancelPreviewPromptSequence()
+
+    assert.strictEqual(container.style.opacity, '1', '取消后必须恢复不透明')
+    assert.strictEqual(container.style.transition, '', '内联 transition 必须撤掉')
+})
+
+// CodeRabbit 复审第一个问题：newConfig 不走 tick，播放期间下发配置同样要让旧序列作废。
+test('配置下发（applyNewConfig）取消在飞的提示序列', async () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    vm.runInContext('root = {style: {setProperty() {}}}; setScheduleClass = () => {}; setSidebar = () => {}; setBanner = () => {}; setBackgroundDisplay = () => {}; ipcRenderer.send = () => {}; requestAnimationFrame = () => 0; tick = () => {}', context)
+
+    const sequence = context.playPreviewPrompt('weekend', ['🎉周末愉快'], () => {}, true)
+    context.applyNewConfig(baseConfig())
+    await sequence
+
+    assert.strictEqual(vm.runInContext('previewPromptHeldText', context), null, '旧序列不得写回常驻文案')
+    assert.strictEqual(vm.runInContext('previewPromptRunning', context), false)
+})
+
 test('被打断的旧序列不再回写：新序列接管容器', async () => {
     const {container} = makeContainer()
     const context = load(container)
