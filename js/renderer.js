@@ -69,7 +69,7 @@ let root = null;
 let isClassCountdown = true
 let isClassHidden = true
 let isAlwaysMinimized = false // 始终缩小状态
-// 上课时缩小态倒计时的水平位置：'center' 居中，'left' 靠左（托盘「上课显示」菜单选择）
+// 上课时缩小态倒计时的水平位置：'center' 居中，'left' 靠左，'right' 靠右（托盘「上课显示」菜单选择）
 let miniCountdownPosition = 'center'
 // 明日课程预览：放学后（最后一个时间段结束、或整日没课）进入预览态
 // previewDay 非空表示正在展示那一天；endBannerText 非空表示该日改用结束横幅替代课表
@@ -82,11 +82,25 @@ let previewPromptRunning = false
 // 自然周没课时常驻显示的提示文案：此时没有目标日可切换，提示本身就是终态
 let previewPromptHeldText = null
 
-// 淡入淡出与单条提示的停留时长
+// 淡入淡出时长
 const PREVIEW_FADE_MS = 450
-const PREVIEW_PROMPT_HOLD_MS = 1100
+// 单条提示的停留时长按篇幅算：T ≈ 0.6 + 0.22 × N 秒（N 为有效汉字/词数）。
+// 固定值对短句太长、对长句又来不及读；按字数伸缩才跟得上阅读节奏。
+function previewPromptHoldMs(line) {
+    const text = String(line ?? '')
+    // 中文按字计；去掉汉字后的英文/数字按词计。标点与空白不计入 N
+    const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length
+    const words = (text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, ' ').match(/[A-Za-z0-9]+/g) || []).length
+    return Math.round((0.6 + 0.22 * (cjk + words)) * 1000)
+}
 // 背景框宽度伸缩的时长：与一次淡入同量级，两者叠在一起读起来才是一次过渡
 const BOX_RESIZE_MS = 450
+// 缩小态与完整态互切时的交叉淡入淡出时长：与内容淡入同量级，读起来才是一次过渡
+const MODE_FADE_MS = 450
+// 当前展示形态：'full' 完整课表 | 'mini' 缩小倒计时 | 'hidden' 两者都不显示
+let countdownDisplayMode = null
+// 旧形态的退场定时器：新一次切换要顶掉上一次的退场
+let modeFadeTimer = 0
 let endBannerActive = false
 // 自动任务下发的结束横幅文案（覆盖配置里的静态文案）
 let endBannerTextOverride = null
@@ -369,7 +383,9 @@ function flickerClassContainer(toTransparent, ms) {
 // 背景框是 width: fit-content，直接换内容会瞬间跳到新宽度（硬跳变）；
 // 因此换内容的瞬间先用旧宽度钉住框，重排后再放开到新宽度，让浏览器补间。
 // 调用方保证此刻文字层是透明的（淡出之后、淡入之前），所以这个跳变看不见。
-function swapClassContent(render) {
+// instant 为真时不补间宽度：调用方马上就要换一段全新内容（如过渡提示），
+// 让框先「缩短到旧内容宽度再长回来」纯属拖沓。
+function swapClassContent(render, instant = false) {
     if (!classBox?.style) {
         render()
         return
@@ -383,6 +399,7 @@ function swapClassContent(render) {
     classBox.style.transition = ''
     classBox.style.width = ''
     render()
+    if (instant) return
     const to = classBox.offsetWidth
     if (!from || !to || from === to) return
     classBox.style.width = from + 'px'
@@ -404,7 +421,7 @@ function swapClassContent(render) {
     }, BOX_RESIZE_MS)
 }
 
-function renderPreviewPromptLine(line) {
+function renderPreviewPromptLine(line, instant = false) {
     classContainer.style.minWidth = ''
     // 文本必须在回调里写完再让 swapClassContent 量宽度：
     // 空 .previewPrompt 宽度为 0，量出来的是「空框」，补间会朝零宽跑，随后填字又硬跳一次
@@ -412,12 +429,14 @@ function renderPreviewPromptLine(line) {
         classContainer.innerHTML = '<div class="class previewPrompt"></div>'
         const el = classContainer.querySelector('.previewPrompt')
         if (el) el.textContent = line
-    })
+    }, instant)
 }
 
 // 播放当前预览状态的过渡提示。同一个预览状态只播放一次；
 // 播放前已存在的预览（如中途改配置）直接落终态，避免重播打断用户
-function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
+// instantFirstLine：上一形态是缩小态/隐藏时，没有可见课表可淡出，也不再补一次缩短补间，
+// 直接让第一条提示从透明淡入——这就是「直接到提示文字」的终态。
+function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false, instantFirstLine = false) {
     // 早退分支也必须返回 Promise：调用方统一 .catch() 收口，
     // 返回 undefined 会在状态键重复时抛 TypeError，把 tick 尾部的状态上报一起打断
     if (!classContainer || previewPromptKey === stateKey) {
@@ -436,11 +455,19 @@ function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
     // 单条提示：淡入 → 停留 → 淡出（最后一条要常驻时留在淡入态）。
     // 每个 await 之后都要复核 token：序列被取消后不得再改容器的透明度
-    const playLine = async (line, isLast) => {
-        renderPreviewPromptLine(line)
-        await flickerClassContainer(false, PREVIEW_FADE_MS)
+    const playLine = async (line, isLast, instant) => {
+        renderPreviewPromptLine(line, instant)
+        if (instant) {
+            // 展开态本身已做过淡入，提示文字不再单独淡入，直接显示
+            if (classContainer?.style) {
+                classContainer.style.transition = 'none'
+                classContainer.style.opacity = '1'
+            }
+        } else {
+            await flickerClassContainer(false, PREVIEW_FADE_MS)
+        }
         if (token !== previewPromptToken) return
-        await wait(PREVIEW_PROMPT_HOLD_MS)
+        await wait(previewPromptHoldMs(line))
         if (token !== previewPromptToken) return
         if (keepLast && isLast) return
         await flickerClassContainer(true, PREVIEW_FADE_MS)
@@ -449,7 +476,8 @@ function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
     const runLines = async () => {
         for (let i = 0; i < lines.length; i++) {
             if (token !== previewPromptToken) return false
-            await playLine(lines[i], i === lines.length - 1)
+            // 提示必须逐条串行播放，并发会打乱淡入淡出顺序
+            await playLine(lines[i], i === lines.length - 1, instantFirstLine && i === 0) // NOSONAR: 串行是动画顺序要求，非性能缺陷
         }
         return true
     }
@@ -464,7 +492,16 @@ function playPreviewPrompt(stateKey, lines, renderTarget, keepLast = false) {
     }
     return (async () => {
         try {
-            await flickerClassContainer(true, PREVIEW_FADE_MS)
+            if (instantFirstLine) {
+                // 容器立即置为透明且不装过渡：同一任务内紧接着写第一条提示，
+                // 中间不会画出上一帧的旧课表
+                if (classContainer?.style) {
+                    classContainer.style.transition = 'none'
+                    classContainer.style.opacity = '0'
+                }
+            } else {
+                await flickerClassContainer(true, PREVIEW_FADE_MS)
+            }
             if (await runLines()) await finish()
         } catch (e) {
             console.error('[Preview] prompt animation failed:', e)
@@ -493,6 +530,58 @@ function formatFullName(fullName) {
 function applyMiniCountdownPosition() {
     if (!miniCountdown?.classList) return
     miniCountdown.classList.toggle('pos-left', miniCountdownPosition === 'left')
+    miniCountdown.classList.toggle('pos-right', miniCountdownPosition === 'right')
+}
+
+// 完整态（globalContainer）与缩小态（miniCountdown）都是固定在顶部居中的独立元素。
+// 互切时让新形态从透明淡入、旧形态同时淡出，退场结束再收回 display，
+// 避免一方瞬间消失、另一方硬弹出来。首次显示与「都不显示」保持硬切：
+// 窗口揭示要立刻可用，隐藏也不需要动画。
+function applyCountdownDisplay(target, globalContainer) {
+    const prev = countdownDisplayMode
+    countdownDisplayMode = target
+    const crossfade = (prev === 'full' || prev === 'mini') && (target === 'full' || target === 'mini') && prev !== target
+    if (crossfade) {
+        crossfadeCountdownDisplay(target === 'full', globalContainer)
+        return
+    }
+    // 常态每秒都会调用一次，只有真正切换形态时才清内联值，避免反复写样式
+    if (globalContainer) {
+        if (prev !== target) resetCountdownFade(globalContainer)
+        globalContainer.style.display = target === 'full' ? 'block' : 'none'
+    }
+    if (prev !== target) resetCountdownFade(miniCountdown)
+    miniCountdown.style.display = target === 'mini' ? 'block' : 'none'
+}
+
+function resetCountdownFade(element) {
+    element.style.transition = ''
+    element.style.opacity = ''
+}
+
+// 新形态淡入、旧形态淡出，退场结束后收回 display
+function crossfadeCountdownDisplay(showFull, globalContainer) {
+    const incoming = showFull ? globalContainer : miniCountdown
+    const outgoing = showFull ? miniCountdown : globalContainer
+    if (incoming) {
+        incoming.style.display = 'block'
+        incoming.style.transition = 'none'
+        incoming.style.opacity = '0'
+        void incoming.offsetWidth // NOSONAR: 强制重排，确保淡入以上一帧的 0 为起点
+        incoming.style.transition = 'opacity ' + MODE_FADE_MS + 'ms ease'
+        incoming.style.opacity = '1'
+    }
+    if (outgoing) {
+        outgoing.style.transition = 'opacity ' + MODE_FADE_MS + 'ms ease'
+        outgoing.style.opacity = '0'
+        clearTimeout(modeFadeTimer)
+        // 退场期间必须保持可见才能看到淡出，结束后再收回 display
+        modeFadeTimer = setTimeout(() => {
+            outgoing.style.transition = ''
+            outgoing.style.opacity = ''
+            outgoing.style.display = 'none'
+        }, MODE_FADE_MS)
+    }
 }
 
 function setCountdownerContent() {
@@ -513,8 +602,7 @@ function setCountdownerContent() {
     // 找不到可预览的日子时同样只隐藏倒计时（课表保持当天灰字）
     if (scheduleData.isEndToday) {
         countdownContainer.style.display = 'none'
-        miniCountdown.style.display = 'none'
-        if (globalContainer) globalContainer.style.display = 'block'
+        applyCountdownDisplay('full', globalContainer)
         return
     }
 
@@ -522,35 +610,30 @@ function setCountdownerContent() {
         if (isClassCountdown) {
             if (isClassHidden) { // 上课 并且开启了倒计时 并且 隐藏主体 -> 显示小窗口
                 countdownContainer.style.display = 'none'
-                miniCountdown.style.display = 'block'
+                applyCountdownDisplay('mini', globalContainer)
                 applyMiniCountdownPosition()
-                if (globalContainer) globalContainer.style.display = 'none'
                 // 仅渲染文本，避免对 currentFullName.innerText 的副作用
                 // 根据网络连接状态设置currentClass的颜色
                 const currentClassColor = wsConnected ? 'rgba(0, 255, 10, 1)' : 'rgba(255, 165, 0, 1)';
                 miniCountdown.innerHTML = `<div class="currentClass" style="color: ${currentClassColor}">${formatFullName(scheduleData.currentHighlight.fullName)}</div><div class="countdown" style="margin-left:5px">${scheduleData.currentHighlight.countdownText}</div>`
             } else { // 上课 并且开启了倒计时 并且 不隐藏主体 -> 正常计时
                 countdownContainer.style.display = 'block'
-                miniCountdown.style.display = 'none'
-                if (globalContainer) globalContainer.style.display = 'block'
+                applyCountdownDisplay('full', globalContainer)
             }
         } else { // 上课 并且关闭了倒计时 -> 都不显示
             countdownContainer.style.display = 'none'
-            miniCountdown.style.display = 'none'
-            if (globalContainer) globalContainer.style.display = 'none'
+            applyCountdownDisplay('hidden', globalContainer)
         }
     } else if (isAlwaysMinimized) {
         countdownContainer.style.display = 'none'
-        miniCountdown.style.display = 'block'
+        applyCountdownDisplay('mini', globalContainer)
         applyMiniCountdownPosition()
-        if (globalContainer) globalContainer.style.display = 'none'
         const currentClassColor = wsConnected ? 'rgba(255, 255, 5, 1)' : 'rgba(255, 165, 0, 1)';
         const nextClass = scheduleData.nextScheduleName || '明天';  // “明天” 意味着今天的课程已经结束
         miniCountdown.innerHTML = `<div class="currentClass" style="color: ${currentClassColor}">${formatFullName(scheduleData.currentHighlight.fullName)}</div><div class="countdown" style="margin-left:5px">${scheduleData.currentHighlight.countdownText}</div> | 下一节：<span class="class upcoming" id="highlighted">${formatFullName(nextClass)}</span>`
     } else {
         countdownContainer.style.display = 'block';
-        miniCountdown.style.display = 'none'
-        if (globalContainer) globalContainer.style.display = 'block'
+        applyCountdownDisplay('full', globalContainer)
     }
 }
 
@@ -720,11 +803,19 @@ function tick(reset = false) {
     scheduleData = rebuildScheduleData()
     // 一帧只算一次状态快照：既上报给 /status 服务，也用于彩蛋「忙时」判定
     const statusSnapshot = getScheduleStatus()
-    setCountdownerContent()
+    // 提示是否要播必须先算出来：它决定本轮要不要先画完整课表。
+    // 先画完整课表再淡出改播提示，用户会看到「展开→缩短→再伸长」的来回，拖沓且无意义。
     const previewKey = buildPreviewKey()
     scheduleData.previewKey = previewKey
     const stateChanged = scheduleStateChanged(previewKey)
     const promptKind = syncPreviewPromptKind()
+    const willPlayPrompt = !!(promptKind && stateChanged && !reset)
+    // 记录切换前的形态：只有「缩小态 → 展开」这一条路径自带展开淡入，
+    // 可以先省掉整屏淡出、宽度补间与提示文字自身的淡入。
+    // 若本来就已经是展开态（或两者都不显示），没有展开淡入可用，
+    // 必须保留原来的淡出 + 宽度伸缩 + 文字淡入，否则提示会硬生生蹦出来。
+    const prevDisplayMode = countdownDisplayMode
+    setCountdownerContent()
     // 只要状态变了（含 reset：配置下发、临时调课、窗口状态变化），在飞的提示序列就过期了。
     // 不能只看 reset：放学提示播放途中跨到次日属于普通 tick，旧序列结束时会按旧配置
     // 把常驻文案写回去，而后续 tick 因 stateChanged 为假不再重绘，界面就停在过期文案上
@@ -742,10 +833,14 @@ function tick(reset = false) {
         }
         // 放学后的过渡提示：先播提示再落课表。reset（配置下发/改课）不重播，
         // 只有时间驱动的真实日程切换才走动画
-        if (promptKind && stateChanged && !reset) {
+        if (willPlayPrompt) {
+            // 上一形态可能处于「上课隐藏」：背景框还停在 visibility:hidden，
+            // 提示文字画在隐藏的框里，就会只看到淡出淡入、看不到文字。
+            // 与 renderNow 同源收敛一次背景可见性，再播提示。
+            setBackgroundDisplay()
             // 提示是纯视觉的旁路序列，不必阻塞 tick 的其余工作；
             // 但必须挂上 catch，否则动画异常会变成未处理的 rejection
-            playPreviewPrompt(previewKey, getPreviewPromptLines(promptKind), renderNow, promptKind === 'weekend')
+            playPreviewPrompt(previewKey, getPreviewPromptLines(promptKind), renderNow, promptKind === 'weekend', prevDisplayMode === 'mini')
                 .catch(e => console.error('[Preview] prompt sequence failed:', e))
         } else {
             renderNow()
@@ -1391,9 +1486,9 @@ ipcRenderer.on('AlwaysMinimized', (e, arg) => {
     tick(true)
 })
 
-// 上课时缩小态倒计时的位置（屏幕中间 / 左边）
+// 上课时缩小态倒计时的位置（屏幕中间 / 左边 / 右边）
 ipcRenderer.on('ClassMinifiedPosition', (e, arg) => {
-    miniCountdownPosition = arg === 'left' ? 'left' : 'center'
+    miniCountdownPosition = arg === 'left' || arg === 'right' ? arg : 'center'
     applyMiniCountdownPosition()
 })
 

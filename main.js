@@ -127,12 +127,12 @@ const CLIENT_CONFIG_CHANNELS = {
 }
 
 // 上课时缩小态倒计时的水平位置。纯本地偏好（不进自动任务规则），
-// 取值 'center' | 'left'，由托盘「上课显示」子菜单设置。
+// 取值 'center' | 'left' | 'right'，由托盘「上课显示」子菜单设置。
 const MINI_POSITION_KEY = 'miniCountdownPosition'
 const MINI_POSITION_CHANNEL = 'ClassMinifiedPosition'
 
 function normalizeMiniPosition(value) {
-    return value === 'left' ? 'left' : 'center'
+    return value === 'left' || value === 'right' ? value : 'center'
 }
 
 // 页面未加载完时 send 会被丢弃，这里与 pushRendererSetting 同样的就绪判定；
@@ -1676,6 +1676,15 @@ ipcMain.on('getWeekIndex', (e, arg) => {
                     checked: normalizeMiniPosition(store.get(MINI_POSITION_KEY, 'center')) === 'left',
                     click: () => {
                         store.set(MINI_POSITION_KEY, 'left')
+                        pushMiniPosition()
+                    }
+                },
+                {
+                    label: '屏幕右侧',
+                    type: 'radio',
+                    checked: normalizeMiniPosition(store.get(MINI_POSITION_KEY, 'center')) === 'right',
+                    click: () => {
+                        store.set(MINI_POSITION_KEY, 'right')
                         pushMiniPosition()
                     }
                 }
