@@ -9,10 +9,15 @@ on:
   # 构建和发布仍仅限 main 分支。
   workflow_dispatch:
 
+# 同一时间只跑最新的那次构建：新提交推上来时，直接把正在跑的旧构建取消掉。
+# 旧的提交编完也已经过期（electron-updater 只认最新 release），继续跑纯浪费机时。
+# 去掉 queue: max 后，排队中也只保留最新一条，中间提交不会各自排一轮。
+# 代价：极少数情况下会在 publish_release 期间被打断，留下一个资产不全的旧版本 release；
+# 该任务本身已按幂等设计（gh release view → --clobber 覆盖上传），
+# 且 OSS 上传与 prune 都在发布闸门之前完成，宁可少发一次也不发半成品。
 concurrency:
   group: rolling-build-and-publish
-  cancel-in-progress: false
-  queue: max
+  cancel-in-progress: true
 
 # 默认只读：构建通道不再发布 GitHub release（--publish never），
 # 只有 publish_release 闸门单独提权 contents: write（zizmor overly-broad-permissions）。
