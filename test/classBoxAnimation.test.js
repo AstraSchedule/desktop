@@ -209,7 +209,7 @@ test('文字与背景分层：透明度只作用在文字层', () => {
     )
 })
 
-test('缩小态位置：居中/靠左只切 class，不重绘内容', () => {
+test('缩小态位置：居中/靠左/靠右只切 class，不重绘内容', () => {
     const box = makeBox()
     const container = makeContainer()
     const context = load(box, container)
@@ -229,12 +229,44 @@ test('缩小态位置：居中/靠左只切 class，不重绘内容', () => {
     vm.runInContext('miniCountdownPosition = "left"; applyMiniCountdownPosition()', context)
     assert.deepStrictEqual(plain([...classes]), ['pos-left'], '靠左时加上 pos-left')
 
+    vm.runInContext('miniCountdownPosition = "right"; applyMiniCountdownPosition()', context)
+    assert.deepStrictEqual(plain([...classes]), ['pos-right'], '靠右时加上 pos-right 且移除 pos-left')
+
     vm.runInContext('miniCountdownPosition = "center"; applyMiniCountdownPosition()', context)
-    assert.deepStrictEqual(plain([...classes]), [], '居中时移除 pos-left')
+    assert.deepStrictEqual(plain([...classes]), [], '居中时移除 pos-left/pos-right')
 
     assert.strictEqual(container.innerHTML, htmlBefore, '位置切换不得重绘内容')
 })
 
+
+// 回归：播过渡提示那一次也必须做「缩小→展开」的交叉淡入。
+// 以前为了「提示直接出现」把 crossfade 一并关掉，展开淡入就消失了。
+test('缩小态切入完整态仍有交叉淡入（提示序列不得关掉它）', () => {
+    const timers = []
+    const {context} = loadRendererScripts({
+        clock: createClock(FIXED_NOW),
+        storage: createStorage(),
+        config: baseConfig(),
+        ipc: createIpcStub(),
+        sandbox: {
+            setTimeout: (fn, ms) => { timers.push({fn, ms}); return timers.length },
+            clearTimeout: () => {},
+            $: {extend: (_deep, target, source) => Object.assign(target || {}, source || {})},
+        },
+    })
+    const mini = makeFadeEl()
+    const full = makeFadeEl()
+    Object.assign(context, {__mini: mini, __full: full})
+    vm.runInContext('miniCountdown = __mini', context)
+
+    vm.runInContext('applyCountdownDisplay("full", __full)', context)
+    vm.runInContext('applyCountdownDisplay("mini", __full)', context)
+    vm.runInContext('applyCountdownDisplay("full", __full)', context)
+
+    assert.match(full.style.transition, /^opacity/, '完整态入场过渡必须由 opacity 驱动')
+    assert.strictEqual(full.style.opacity, '1', '展开后完整态不透明')
+    assert.strictEqual(mini.style.opacity, '0', '缩小态淡出到透明')
+})
 test('未知位置值回落到居中', () => {
     const box = makeBox()
     const context = load(box, makeContainer())
@@ -255,6 +287,62 @@ test('未知位置值回落到居中', () => {
     assert.deepStrictEqual(plain([...classes]), [], '非法值必须回落到居中而不是留在左侧')
 })
 
+
+// 交叉淡入淡出的元素桩：style 是普通对象，offsetWidth 用于强制重排（读取即足够）
+function makeFadeEl() {
+    return {style: {display: '', opacity: '', transition: ''}, offsetWidth: 100}
+}
+
+test('缩小态与完整态互切交叉淡入淡出，首次显示与隐藏保持硬切', () => {
+    // setTimeout/clearTimeout 收进本地队列：退场定时器必须先「待发」才能断言淡出中间态
+    const timers = []
+    const {context} = loadRendererScripts({
+        clock: createClock(FIXED_NOW),
+        storage: createStorage(),
+        config: baseConfig(),
+        ipc: createIpcStub(),
+        sandbox: {
+            setTimeout: (fn, ms) => {
+                timers.push({fn, ms})
+                return timers.length
+            },
+            clearTimeout: () => {},
+            $: {extend: (_deep, target, source) => Object.assign(target || {}, source || {})},
+        },
+    })
+
+    const mini = makeFadeEl()
+    const full = makeFadeEl()
+    vm.runInContext('__mini = __C.mini; __full = __C.full', Object.assign(context, {__C: {mini, full}}))
+    vm.runInContext('miniCountdown = __mini', context)
+
+    // 首次显示：硬切，不得引入任何过渡
+    vm.runInContext('applyCountdownDisplay("full", __full)', context)
+    assert.strictEqual(full.style.display, 'block', '首次显示完整态')
+    assert.strictEqual(mini.style.display, 'none', '缩小态收起')
+    assert.strictEqual(full.style.transition, '', '首次显示硬切，不装过渡')
+    assert.strictEqual(timers.length, 0, '硬切不排退场定时器')
+
+    // 完整态 → 缩小态：交叉淡入淡出
+    vm.runInContext('applyCountdownDisplay("mini", __full)', context)
+    assert.strictEqual(mini.style.display, 'block', '缩小态入场可见')
+    assert.strictEqual(mini.style.opacity, '1', '缩小态淡入到不透明')
+    assert.match(mini.style.transition, /^opacity/, '缩小态带上淡入过渡')
+    assert.strictEqual(full.style.display, 'block', '完整态退场期间必须仍可见才能看到淡出')
+    assert.strictEqual(full.style.opacity, '0', '完整态淡出到透明')
+    assert.strictEqual(timers.length, 1, '退场结束要收回 display，必须排一个定时器')
+    assert.strictEqual(timers[0].ms, 450, '退场时长与淡入同量级')
+
+    // 定时器到点才真正收起退场元素
+    timers[0].fn()
+    assert.strictEqual(full.style.display, 'none', '淡出结束后收回 display')
+    assert.strictEqual(full.style.opacity, '', '收尾清掉内联透明度，交还样式表')
+
+    // 缩小态 → 隐藏：不是两种可见形态互切，保持硬切
+    vm.runInContext('applyCountdownDisplay("hidden", __full)', context)
+    assert.strictEqual(mini.style.display, 'none', '隐藏硬切')
+    assert.strictEqual(full.style.display, 'none', '隐藏硬切')
+})
 test('预览提示：先写文本再量宽度，补间目标是「有字」的宽度', () => {
     const box = makeBox()
     const container = makeContainer()

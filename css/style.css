@@ -223,11 +223,18 @@
     font-family: Rec, serif;
 }
 
-/* 上课时缩小态倒计时的水平位置：默认居中，pos-left 时靠屏幕左侧。
+/* 上课时缩小态倒计时的水平位置：默认居中，pos-left 靠屏幕左侧，pos-right 靠屏幕右侧。
    位置由托盘「上课显示」菜单选择，见 renderer.js 的 applyMiniCountdownPosition。 */
 /*noinspection CssUnresolvedCustomProperty*/
 .miniCountdown.pos-left {
     left: var(--container-space);
+    transform: none;
+}
+
+/*noinspection CssUnresolvedCustomProperty*/
+.miniCountdown.pos-right {
+    left: auto;
+    right: var(--container-space);
     transform: none;
 }
 

@@ -86,6 +86,71 @@ test('过渡提示逐条播放，播完才落到目标内容', async () => {
     assert.strictEqual(log[log.length - 1], 'opacity:1', '结束时容器恢复不透明')
 })
 
+
+// 缩小态/隐藏态进入明日预览：没有可见课表可淡出，也不该先「缩短再伸长」。
+// 第一条提示必须立刻可见（不先执行一次整屏淡出），且不补间背景框宽度。
+test('缩小态进入预览时第一条提示立刻可见，不先淡出整屏', async () => {
+    const {container, el, log} = makeContainer()
+    const context = load(container)
+    const rendered = []
+
+    await context.playPreviewPrompt('instant', ['明日课程如下：'], () => rendered.push('target'), false, true)
+
+    assert.strictEqual(el.textContent, '明日课程如下：', '第一条提示应直接写入')
+    // 立刻可见：写第一条提示之前不得装 opacity 过渡（那意味着先等一次整屏淡出）。
+    // 正确顺序是「transition:none + opacity:0」→ 同一任务内写入提示，中间不产生可见空窗。
+    const firstHtml = log.findIndex((l) => l.startsWith('html:'))
+    const beforeHtml = log.slice(0, firstHtml)
+    assert.strictEqual(beforeHtml.some((l) => l.startsWith('transition:opacity')), false, '写提示前不得先启动淡出过渡')
+    assert.strictEqual(beforeHtml.includes('transition:none'), true, '写提示前应立即关闭过渡')
+    assert.deepStrictEqual(rendered, ['target'], '序列结束仍需落到目标内容')
+})
+
+// 提示停留时长按篇幅伸缩：T ≈ 0.6 + 0.22 × N 秒（N 为有效汉字/词数）。
+// 固定时长对短句太拖、对长句读不完。
+test('提示停留时长按字数公式计算', () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    const hold = (s) => vm.runInContext('previewPromptHoldMs', context)(s)
+
+    // 「明日课程如下：」= 6 个汉字 → 0.6 + 0.22*6 = 1.92s
+    assert.strictEqual(hold('明日课程如下：'), 1920, '6 字应为 1920ms')
+    // 「🎉周末愉快」= 4 个汉字（emoji/标点不计） → 0.6 + 0.88 = 1.48s
+    assert.strictEqual(hold('🎉周末愉快'), 1480, 'emoji 与标点不计入 N')
+    // 英文按词计：3 词 → 0.6 + 0.66 = 1.26s
+    assert.strictEqual(hold('Tomorrow has three'), 1260, '英文按词计')
+    assert.strictEqual(hold('') , 600, '空串保底 0.6s')
+    assert.strictEqual(hold('下周三有语文数学英语三节课请提前准备') > hold('跨天有课：'), true, '越长停留越久')
+})
+
+// 是否走「直接到提示」取决于切换前的形态：
+// 缩小态 → 展开自带淡入，可以省掉整屏淡出/宽度补间/文字淡入；
+// 本来就已是展开态时没有展开淡入可用，必须保留原有效果，否则提示硬蹦出来。
+test('只有缩小态进入预览才省掉淡出，展开态仍保留', () => {
+    function press(prevMode) {
+        const {container} = makeContainer()
+        const context = load(container)
+        vm.runInContext(
+            'setCountdownerContent = () => {}; setScheduleClass = () => {}; setSidebar = () => {};' +
+            'setBackgroundDisplay = () => {}; requestAnimationFrame = () => 0; ipcRenderer.send = () => {};' +
+            '__instant = null;' +
+            'playPreviewPrompt = (k, lines, render, keepLast, instant) => { __instant = instant; render(); return Promise.resolve() };' +
+            'refreshPreviewState = () => {' +
+            '    previewDay = {day: 3, date: new Date(2026, 8, 16), offset: 1};' +
+            '    endBannerActive = false;' +
+            '    return {scheduleArray: ["语文"], divider: [], currentHighlight: {index: 1, type: "current"}, isEndToday: true, endBannerText: ""};' +
+            '};' +
+            'countdownDisplayMode = ' + JSON.stringify(prevMode),
+            context
+        )
+        context.tick()
+        return vm.runInContext('__instant', context)
+    }
+
+    assert.strictEqual(press('mini'), true, '缩小态进入预览：省略淡出与补间')
+    assert.strictEqual(press('full'), false, '已是展开态：必须保留淡出、宽度补间与文字淡入')
+    assert.strictEqual(press('hidden'), false, '两者都不显示时同样没有展开淡入可用')
+})
 test('同一预览状态不重复播放，直接落终态', async () => {
     const {container, log} = makeContainer()
     const context = load(container)
@@ -134,6 +199,33 @@ test('自然周没课：最后一条提示常驻，不落回课表', async () =>
     assert.strictEqual(el.textContent, '🎉周末愉快', '重绘不得覆盖常驻提示')
 })
 
+
+// 回归：上一形态处于「上课隐藏」时，背景框还停在 visibility:hidden。
+// 提示文字画在隐藏的框里 → 用户只看到容器淡出淡入、看不到「明日课程如下：」。
+// tick 必须在启动提示序列前先把背景收敛为可见。
+test('上课隐藏态进入明日预览前，先把背景框恢复可见再播提示', () => {
+    const {container} = makeContainer()
+    const context = load(container)
+    const seen = []
+    vm.runInContext(
+        'setCountdownerContent = () => {}; setScheduleClass = () => {}; setSidebar = () => {};' +
+        'requestAnimationFrame = () => 0; ipcRenderer.send = () => {};' +
+        // 记录 playPreviewPrompt 被调用那一刻背景是否已可见
+        'setBackgroundDisplay = () => { __bgVisible = true };' +
+        'playPreviewPrompt = (key, lines, render) => { __seenAtPrompt = __bgVisible; render(); return Promise.resolve() };' +
+        'refreshPreviewState = () => {' +
+        '    previewDay = {day: 3, date: new Date(2026, 8, 16), offset: 1};' +
+        '    endBannerActive = false;' +
+        '    return {scheduleArray: ["语文"], divider: [], currentHighlight: {index: 1, type: "current"}, isEndToday: true, endBannerText: ""};' +
+        '};' +
+        '__bgVisible = false; __seenAtPrompt = null',
+        context
+    )
+    context.__seen = seen
+    context.tick()
+
+    assert.strictEqual(vm.runInContext('__seenAtPrompt', context), true, '启动提示序列前背景必须已恢复可见')
+})
 test('离开周末分支后常驻提示被 tick 清除', () => {
     const {container, el} = makeContainer()
     const context = load(container)
