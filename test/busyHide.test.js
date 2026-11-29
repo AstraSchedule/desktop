@@ -127,8 +127,7 @@ test('渲染进程把 busy 随课程状态一起下发', () => {
     assert.strictEqual(message.args[0].busy, true, '10:20 上课中，busy 应为 true')
 })
 
-test('跨过上课前 2 分钟边界时必须补发状态（日程状态本身没变）', () => {
-    const clock = createClock(new Date(2026, 8, 15, 10, 47, 59, 0))
+function setupBusyTick(clock) {
     const ipc = createIpcStub()
     const {context} = loadRendererScripts({
         clock,
@@ -140,6 +139,12 @@ test('跨过上课前 2 分钟边界时必须补发状态（日程状态本身�
     for (const fn of ['setCountdownerContent', 'setScheduleClass', 'setCountdownerPosition', 'setSidebar', 'setBackgroundDisplay']) {
         vm.runInContext(fn + ' = function () {}', context)
     }
+    return {context, ipc}
+}
+
+test('跨过上课前 2 分钟边界时必须补发状态（日程状态本身没变）', () => {
+    const clock = createClock(new Date(2026, 8, 15, 10, 47, 59, 0))
+    const {context, ipc} = setupBusyTick(clock)
 
     vm.runInContext('tick()', context)
     let last = ipc.sent.filter((m) => m.channel === 'class-status-changed').pop()
@@ -160,17 +165,7 @@ test('跨过上课前 2 分钟边界时必须补发状态（日程状态本身�
 
 test('同一忙状态下每秒 tick 不重复下发', () => {
     const clock = createClock(new Date(2026, 8, 15, 10, 48, 0, 0))
-    const ipc = createIpcStub()
-    const {context} = loadRendererScripts({
-        clock,
-        storage: createStorage(),
-        config: baseConfig(),
-        ipc,
-        sandbox: {$: {extend: (d, t, s) => Object.assign(t, JSON.parse(JSON.stringify(s)))}}
-    })
-    for (const fn of ['setCountdownerContent', 'setScheduleClass', 'setCountdownerPosition', 'setSidebar', 'setBackgroundDisplay']) {
-        vm.runInContext(fn + ' = function () {}', context)
-    }
+    const {context, ipc} = setupBusyTick(clock)
     vm.runInContext('tick()', context)
     ipc.sent.length = 0
     clock.set(new Date(2026, 8, 15, 10, 48, 30, 0))
