@@ -11,12 +11,14 @@ on:
   pull_request_review_comment:
     types: [created]
 
-# 同一个 PR 复用一组并发，已开始的运行不打断（cancel-in-progress: false），
-# 避免刚发出的评论任务被新提交掐断。
-# 注意：GitHub 每个并发组只保留一个排队任务，快速连续推送时中间那次 pending
-# 会被后来的顶掉——被丢弃的是排队中的中间版本，不是正在跑的这次。
+# 同一个 PR 一条并发道，已开始的运行不打断（cancel-in-progress: false）。
+# 自动审查与手动命令必须分成两条道：GitHub 每个并发组只保留一个排队任务，
+# 混在一条道里时，排队中的手动 /improve 会被随后的 synchronize 顶掉，而新的
+# synchronize 只跑 /review，那条手动命令就静默丢了。分开后：自动道继续用
+# 「新提交顶掉排队中的旧自动审查」（过期 commit 的审查没有价值，不该占额度），
+# 手动道独立排队，任何推送都影响不到它。
 concurrency:
-  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: pr-agent-${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'cmd' || 'auto' }}-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
 
 # 顶层先清空，再由 job 精确授予（zizmor overly-broad-permissions）：
@@ -29,15 +31,17 @@ jobs:
     # 1) 机器人自己发的评论不触发，避免自循环（如 PR-Agent 回复自己的评论）。
     # 2) issue_comment 也对普通 issue 生效，必须限定在 PR 上；否则在普通 issue
     #    下留言会触发一次注定失败的运行。
-    # 3) 本仓是公开仓库，fork PR 的 pull_request 事件拿不到 Secrets（GITHUB_TOKEN
-    #    也只有只读权限），必然失败。这里直接跳过 fork PR，等内部成员提的 PR 再跑。
+    # 3) 本仓是公开仓库，fork PR 的 pull_request / pull_request_review_comment 事件
+    #    拿不到 Secrets（GITHUB_TOKEN 也只有只读权限），必然失败。行内评论事件同样
+    #    带 pull_request 负载，所以一并跳过 fork PR，等内部成员提的 PR 再跑。
     # 4) 评论命令在基仓库上下文运行，能拿到 API Key 和可写的 GITHUB_TOKEN；
     #    公开仓库若不校验评论者，任何人都能刷 /review 消耗额度，并让模型处理
     #    外部提交的 diff（提示注入）。只放行仓库成员/协作者/所有者。
     if: >-
       ${{ github.event.sender.type != 'Bot'
       && (github.event_name != 'issue_comment' || github.event.issue.pull_request)
-      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_review_comment')
+          || github.event.pull_request.head.repo.full_name == github.repository)
       && (github.event_name == 'pull_request'
           || contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
     permissions:
