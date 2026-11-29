@@ -74,6 +74,12 @@ jobs:
 
           CONFIG__RESPONSE_LANGUAGE: zh-CN
 
+          # PR-Agent 默认会给请求带 temperature=0.2（[config] temperature），
+          # 但本网关的模型只接受默认值 1，会直接 400：
+          # "Unsupported value: 'temperature' does not support 0.2 with this model"。
+          # 这几个模型全部不发送 temperature（实测匹配按 / 后的模型名生效）。
+          CONFIG__NO_TEMPERATURE_MODELS: gpt-6.2-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5
+
           # 只在新 PR 上自动跑 describe + review；improve（生成并推送改进建议）
           # 成本高且会改动 PR 内容，保持手动触发：在评论里发 /improve。
           GITHUB_ACTION_CONFIG__AUTO_IMPROVE: 'false'
