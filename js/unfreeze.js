@@ -27,6 +27,11 @@ let classStatus = {
 };
 let lastClassStatusType = null;
 
+// 忙时隐藏：上课中或距上课不足 2 分钟时把页面内容 display:none。
+// 只改页面内容，不隐藏/关闭窗口——窗口层级一旦变化，置底顺序就回不去了。
+let busyHideEnabled = false;
+let isBusyNow = false;
+
 function parseTime(timeString) {
     return new Date(timeString).getTime();
 }
@@ -35,6 +40,11 @@ function parseTime(timeString) {
 function normalizeTime(value, fallback) {
     const ms = parseTime(value);
     return Number.isNaN(ms) ? fallback : value;
+}
+
+// 按「开关 + 忙时」决定内容是否显示；只动 display，不碰窗口
+function applyBusyVisibility() {
+    document.body.style.display = busyHideEnabled && isBusyNow ? 'none' : '';
 }
 
 // 正在上课（且不是元旦相关课程）时禁止点击播放
@@ -62,6 +72,18 @@ ipcRenderer.on('class-status-changed', (e, arg) => {
     if (oldType !== 'current' && arg.type === 'current') {
         pauseAudio();
     }
+
+    isBusyNow = !!arg.busy;
+    // 隐藏时若还在放《恭喜发财》，声音会先于画面上线，必须一起停
+    if (busyHideEnabled && isBusyNow) pauseAudio();
+    applyBusyVisibility();
+});
+
+// 调试选项「忙时隐藏」开关下发
+ipcRenderer.on('unfreeze-busy-hide', (e, enabled) => {
+    busyHideEnabled = !!enabled;
+    if (busyHideEnabled && isBusyNow) pauseAudio();
+    applyBusyVisibility();
 });
 
 function getUnfreezeProgress() {

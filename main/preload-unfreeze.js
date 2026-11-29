@@ -8,6 +8,7 @@ const SEND_CHANNELS = new Set([
 const ON_CHANNELS = new Set([
     'class-status-changed',
     'unfreeze-config',
+    'unfreeze-busy-hide',
 ]);
 
 contextBridge.exposeInMainWorld('astraIPC', {

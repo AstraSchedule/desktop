@@ -15,7 +15,7 @@ const {DEFAULT_UPDATE_MIRROR, resolveUpdateSource} = require('./main/update-sour
 const {retryUntilConnected} = require('./main/scheduleRetry');
 const {clientUserAgent} = require('./main/client-ua');
 const {createStatusServer} = require('./main/status-server');
-const { createUnfreezeWindow, toggleUnfreezeWindow, destroyUnfreezeWindow, forwardClassStatus, setUnfreezeTimes, getUnfreezeTimes } = require('./main/unfreeze/window');
+const { createUnfreezeWindow, toggleUnfreezeWindow, destroyUnfreezeWindow, forwardClassStatus, setUnfreezeTimes, getUnfreezeTimes, setBusyHideEnabled } = require('./main/unfreeze/window');
 const { toLocalInput, fromLocalInput } = require('./main/unfreeze/time');
 
 // 安装器可在安装目录写入一次性初始化文件。仅打包应用读取，避免开发目录中的文件
@@ -1251,6 +1251,8 @@ app.whenReady().then(() => {
         store.get('unfreezeStartTime', '2026-12-01 00:00:00'),
         store.get('unfreezeEndTime', '2026-12-31 13:00:00')
     )
+    // 须在创建窗口前设置：窗口 did-finish-load 时会补发当前开关值
+    setBusyHideEnabled(store.get('isUnfreezeBusyHideEnabled', true))
     createUnfreezeWindow(screen)
     if (store.get('isUnfreezeEnabled', false)) {
         setTimeout(() => toggleUnfreezeWindow(true), 1000)
@@ -1533,6 +1535,15 @@ ipcMain.on('getWeekIndex', (e, arg) => {
                     click: (e) => {
                         store.set('isUnfreezeEnabled', e.checked)
                         toggleUnfreezeWindow(e.checked)
+                    }
+                },
+                {
+                    label: '忙时隐藏',
+                    type: 'checkbox',
+                    checked: store.get('isUnfreezeBusyHideEnabled', true),
+                    click: (e) => {
+                        store.set('isUnfreezeBusyHideEnabled', e.checked)
+                        setBusyHideEnabled(e.checked)
                     }
                 },
                 {
