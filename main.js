@@ -126,6 +126,23 @@ const CLIENT_CONFIG_CHANNELS = {
     isDuringClassCountdown: 'ClassCountdown'
 }
 
+// 上课时缩小态倒计时的水平位置。纯本地偏好（不进自动任务规则），
+// 取值 'center' | 'left'，由托盘「上课显示」子菜单设置。
+const MINI_POSITION_KEY = 'miniCountdownPosition'
+const MINI_POSITION_CHANNEL = 'ClassMinifiedPosition'
+
+function normalizeMiniPosition(value) {
+    return value === 'left' ? 'left' : 'center'
+}
+
+// 页面未加载完时 send 会被丢弃，这里与 pushRendererSetting 同样的就绪判定；
+// 但它是本地偏好、值不变也允许重推，所以不需要抛错记账
+function pushMiniPosition() {
+    if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) return
+    if (win.webContents.isLoading()) return
+    win.webContents.send(MINI_POSITION_CHANNEL, normalizeMiniPosition(store.get(MINI_POSITION_KEY, 'center')))
+}
+
 // 结束横幅文案可由自动任务覆盖（字符串值），与上面三个布尔开关走同一条下发链路，
 // 但必须按字符串透传——Boolean() 会把任意文案压成 true
 const CLIENT_CONFIG_TEXT_CHANNELS = {
@@ -1284,6 +1301,8 @@ app.whenReady().then(() => {
     // 挂那里会被「渲染进程未就绪」挡掉，只能退回 20s tick 兜底
     win.webContents.on('did-stop-loading', () => {
         clientConfig.recompute(true)
+        // 本地偏好不参与 clientConfig 的「值未变即跳过」记账，页面就绪后单独补发一次
+        pushMiniPosition()
     })
     // powerMonitor 事件无 preventDefault
     electron.powerMonitor.on('suspend', () => {
@@ -1638,6 +1657,29 @@ ipcMain.on('getWeekIndex', (e, arg) => {
                 store.set('isAlwaysMinimized', e.checked)
                 clientConfig.recompute(true)
             }
+        },
+        {
+            label: '上课显示',
+            submenu: [
+                {
+                    label: '屏幕中间',
+                    type: 'radio',
+                    checked: normalizeMiniPosition(store.get(MINI_POSITION_KEY, 'center')) === 'center',
+                    click: () => {
+                        store.set(MINI_POSITION_KEY, 'center')
+                        pushMiniPosition()
+                    }
+                },
+                {
+                    label: '屏幕左侧',
+                    type: 'radio',
+                    checked: normalizeMiniPosition(store.get(MINI_POSITION_KEY, 'center')) === 'left',
+                    click: () => {
+                        store.set(MINI_POSITION_KEY, 'left')
+                        pushMiniPosition()
+                    }
+                }
+            ]
         },
         {
             id: 'isDuringClassHidden',

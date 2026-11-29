@@ -49,6 +49,7 @@ const ON_CHANNELS = new Set([
     'ClassCountdown',
     'ClassHidden',
     'AlwaysMinimized',
+    'ClassMinifiedPosition',
     'EndBanner',
     'setDayOffset',
     'getDayOffset',

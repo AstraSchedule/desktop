@@ -35,6 +35,10 @@ async function loadAndMergeUserConfig() {
 
 let scheduleData = getScheduleData();
 // DOM 元素引用延后初始化
+// classBox 是背景框（负责底色、圆角、内边距与宽度缓动），
+// classContainer 是它内部的文字层（只负责内容与淡入淡出）。
+// 两者分开才能做到「长度用缓动伸缩、透明度只给文字」。
+let classBox;
 let classContainer;
 let countdownContainer;
 let cacheCountdownContainerOffsetWidth = 0;
@@ -45,6 +49,8 @@ let weekEN;
 let weekCH;
 let countdownDays;
 let miniCountdown;
+// 背景框宽度补间的收尾定时器：新一次切换要顶掉上一次的收尾
+let classBoxResizeTimer = 0;
 let rightSidebar;
 let leftSidebar;
 let temperature;
@@ -63,6 +69,8 @@ let root = null;
 let isClassCountdown = true
 let isClassHidden = true
 let isAlwaysMinimized = false // 始终缩小状态
+// 上课时缩小态倒计时的水平位置：'center' 居中，'left' 靠左（托盘「上课显示」菜单选择）
+let miniCountdownPosition = 'center'
 // 明日课程预览：放学后（最后一个时间段结束、或整日没课）进入预览态
 // previewDay 非空表示正在展示那一天；endBannerText 非空表示该日改用结束横幅替代课表
 let previewDay = null
@@ -77,6 +85,8 @@ let previewPromptHeldText = null
 // 淡入淡出与单条提示的停留时长
 const PREVIEW_FADE_MS = 450
 const PREVIEW_PROMPT_HOLD_MS = 1100
+// 背景框宽度伸缩的时长：与一次淡入同量级，两者叠在一起读起来才是一次过渡
+const BOX_RESIZE_MS = 450
 let endBannerActive = false
 // 自动任务下发的结束横幅文案（覆盖配置里的静态文案）
 let endBannerTextOverride = null
@@ -320,19 +330,23 @@ function setScheduleClass() {
     }
     // 结束横幅：整块替换课表区域，居中且不滚动
     if (endBannerActive) {
-        // classContainer 是 auto 宽度，直接换成横幅会缩到文案宽度。
-        // 先渲染课表量出原宽度作为 min-width：文案更宽时自然撑宽，更窄时保持课表原宽度
-        classContainer.style.minWidth = ''
-        classContainer.innerHTML = buildScheduleHtml()
-        const baseWidth = classContainer.offsetWidth
-        classContainer.innerHTML = '<div class="class endBanner" id="endBanner"></div>'
-        document.getElementById('endBanner').textContent = scheduleData.endBannerText || ''
-        if (baseWidth > 0) classContainer.style.minWidth = baseWidth + 'px'
+        swapClassContent(() => {
+            // classContainer 是 auto 宽度，直接换成横幅会缩到文案宽度。
+            // 先渲染课表量出原宽度作为 min-width：文案更宽时自然撑宽，更窄时保持课表原宽度
+            classContainer.style.minWidth = ''
+            classContainer.innerHTML = buildScheduleHtml()
+            const baseWidth = classContainer.offsetWidth
+            classContainer.innerHTML = '<div class="class endBanner" id="endBanner"></div>'
+            document.getElementById('endBanner').textContent = scheduleData.endBannerText || ''
+            if (baseWidth > 0) classContainer.style.minWidth = baseWidth + 'px'
+        })
         setBanner();
         return
     }
-    classContainer.style.minWidth = ''
-    classContainer.innerHTML = buildScheduleHtml()
+    swapClassContent(() => {
+        classContainer.style.minWidth = ''
+        classContainer.innerHTML = buildScheduleHtml()
+    })
 
     // 使用统一规则设置 banner
     setBanner();
@@ -351,11 +365,54 @@ function flickerClassContainer(toTransparent, ms) {
     })
 }
 
+// 内容换代：把背景框的宽度从旧值缓动到新值，文字本身不在这里做透明度。
+// 背景框是 width: fit-content，直接换内容会瞬间跳到新宽度（硬跳变）；
+// 因此换内容的瞬间先用旧宽度钉住框，重排后再放开到新宽度，让浏览器补间。
+// 调用方保证此刻文字层是透明的（淡出之后、淡入之前），所以这个跳变看不见。
+function swapClassContent(render) {
+    if (!classBox?.style) {
+        render()
+        return
+    }
+    // 先读当前可见宽度，再撤宽度约束：过渡中 offsetWidth 返回的是中间值，
+    // 顺序反过来（先清 width 再量）读到的是旧内容的固有宽度，
+    // 连续切换时框会先跳回上一步的目标宽度，再重新补间
+    const from = classBox.offsetWidth
+    // 上一次补间可能还没收尾，框上还钉着上一步的像素宽度，必须撤掉才能量出这次的新目标
+    clearTimeout(classBoxResizeTimer)
+    classBox.style.transition = ''
+    classBox.style.width = ''
+    render()
+    const to = classBox.offsetWidth
+    if (!from || !to || from === to) return
+    classBox.style.width = from + 'px'
+    void classBox.offsetHeight
+    classBox.style.transition = 'width ' + BOX_RESIZE_MS + 'ms cubic-bezier(0.4, 0, 0.2, 1)'
+    classBox.style.width = to + 'px'
+    // 补间结束后交还给 fit-content：否则后续任何内容变化（课程增减、字体回退）
+    // 都会卡在这个写死的像素宽度上，框再也跟不上内容
+    clearTimeout(classBoxResizeTimer)
+    classBoxResizeTimer = setTimeout(() => {
+        if (!classBox?.style) return
+        classBox.style.transition = ''
+        classBox.style.width = ''
+        // 伸缩期间 flex 的 space-around 一直在改课程的横坐标，收尾这一刻布局才定下来。
+        // 不在这里重定位，倒计时就停在过渡中途量到的位置，和课程错开
+        if (countdownContainer?.style && countdownContainer.style.display !== 'none') {
+            setCountdownerPosition()
+        }
+    }, BOX_RESIZE_MS)
+}
+
 function renderPreviewPromptLine(line) {
     classContainer.style.minWidth = ''
-    classContainer.innerHTML = '<div class="class previewPrompt"></div>'
-    const el = classContainer.querySelector('.previewPrompt')
-    if (el) el.textContent = line
+    // 文本必须在回调里写完再让 swapClassContent 量宽度：
+    // 空 .previewPrompt 宽度为 0，量出来的是「空框」，补间会朝零宽跑，随后填字又硬跳一次
+    swapClassContent(() => {
+        classContainer.innerHTML = '<div class="class previewPrompt"></div>'
+        const el = classContainer.querySelector('.previewPrompt')
+        if (el) el.textContent = line
+    })
 }
 
 // 播放当前预览状态的过渡提示。同一个预览状态只播放一次；
@@ -431,6 +488,13 @@ function formatFullName(fullName) {
     return fullName.replaceAll(/@(.+)/g, '<sub>$1</sub>');
 }
 
+// 把上课缩小态倒计时的水平位置落到 DOM 上。
+// 位置切换不重绘内容，只切 class；两者互不干扰。
+function applyMiniCountdownPosition() {
+    if (!miniCountdown?.classList) return
+    miniCountdown.classList.toggle('pos-left', miniCountdownPosition === 'left')
+}
+
 function setCountdownerContent() {
     currentFullName.innerHTML = formatFullName(scheduleData.currentHighlight.fullName);
     // 根据连接状态和课程类型设置颜色
@@ -459,6 +523,7 @@ function setCountdownerContent() {
             if (isClassHidden) { // 上课 并且开启了倒计时 并且 隐藏主体 -> 显示小窗口
                 countdownContainer.style.display = 'none'
                 miniCountdown.style.display = 'block'
+                applyMiniCountdownPosition()
                 if (globalContainer) globalContainer.style.display = 'none'
                 // 仅渲染文本，避免对 currentFullName.innerText 的副作用
                 // 根据网络连接状态设置currentClass的颜色
@@ -477,6 +542,7 @@ function setCountdownerContent() {
     } else if (isAlwaysMinimized) {
         countdownContainer.style.display = 'none'
         miniCountdown.style.display = 'block'
+        applyMiniCountdownPosition()
         if (globalContainer) globalContainer.style.display = 'none'
         const currentClassColor = wsConnected ? 'rgba(255, 255, 5, 1)' : 'rgba(255, 165, 0, 1)';
         const nextClass = scheduleData.nextScheduleName || '明天';  // “明天” 意味着今天的课程已经结束
@@ -505,29 +571,32 @@ function setCountdownerPosition() {
     if (!highlightElement) return;
 
     const marginLeft = Number(getComputedStyle(highlightElement).marginLeft.replace('px', ''));
+    // highlightElement 的 offsetParent 是 .classContainer，而 countdownContainer 定位在 globalContainer 里。
+    // classBox 的内边距把文字层整体右移了一段，不补回来倒计时框会整体偏左一个横向内边距
+    const textOriginX = classContainer.offsetLeft;
     if (scheduleData.currentHighlight.type === 'current') {
         offset = {
-            x: highlightElement.offsetLeft - cacheCountdownContainerOffsetWidth / 2 + highlightElement.offsetWidth / 2,
-            y: classContainer.offsetHeight
+            x: textOriginX + highlightElement.offsetLeft - cacheCountdownContainerOffsetWidth / 2 + highlightElement.offsetWidth / 2,
+            y: classBox.offsetHeight
         };
     } else if (scheduleData.currentHighlight.type === 'upcoming') {
         if (scheduleData.currentHighlight.index !== 0 && scheduleData.divider.includes((scheduleData.currentHighlight.index - 1))) {
             offset = {
-                x: highlightElement.offsetLeft - cacheCountdownContainerOffsetWidth / 2 - marginLeft - dividerWidth / 2 - dividerMargin,
-                y: classContainer.offsetHeight
+                x: textOriginX + highlightElement.offsetLeft - cacheCountdownContainerOffsetWidth / 2 - marginLeft - dividerWidth / 2 - dividerMargin,
+                y: classBox.offsetHeight
             };
         } else {
             offset = {
-                x: highlightElement.offsetLeft - cacheCountdownContainerOffsetWidth / 2 - marginLeft,
-                y: classContainer.offsetHeight
+                x: textOriginX + highlightElement.offsetLeft - cacheCountdownContainerOffsetWidth / 2 - marginLeft,
+                y: classBox.offsetHeight
             };
         }
     }
 
     if (scheduleData.currentHighlight.isEnd) {
         offset = {
-            x: highlightElement.offsetLeft - cacheCountdownContainerOffsetWidth / 2 + highlightElement.offsetWidth + marginLeft,
-            y: classContainer.offsetHeight
+            x: textOriginX + highlightElement.offsetLeft - cacheCountdownContainerOffsetWidth / 2 + highlightElement.offsetWidth + marginLeft,
+            y: classBox.offsetHeight
         };
     }
 
@@ -740,6 +809,7 @@ async function initDomAndStart() {
     await loadAndMergeUserConfig();
 
     // 绑定 DOM 引用
+    classBox = document.getElementById('classBox')
     classContainer = document.getElementById('classContainer')
     countdownContainer = document.getElementById('countdownContainer')
     corunit = document.getElementById('corunit')
@@ -1319,6 +1389,12 @@ ipcRenderer.on('EndBanner', (e, arg) => {
 ipcRenderer.on('AlwaysMinimized', (e, arg) => {
     isAlwaysMinimized = arg
     tick(true)
+})
+
+// 上课时缩小态倒计时的位置（屏幕中间 / 左边）
+ipcRenderer.on('ClassMinifiedPosition', (e, arg) => {
+    miniCountdownPosition = arg === 'left' ? 'left' : 'center'
+    applyMiniCountdownPosition()
 })
 
 ipcRenderer.on('setDayOffset', () => {
