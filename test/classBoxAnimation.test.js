@@ -39,11 +39,15 @@ function makeBox() {
             get width() {
                 return this._w
             },
+            _t: '',
             set transition(v) {
+                this._t = v
                 log.push('transition:' + v)
             },
+            // 必须真实保存：恒返回 '' 会让「收尾清空 transition」的断言永远成立，
+            // 生产代码漏掉清理也测不出来
             get transition() {
-                return ''
+                return this._t
             },
         },
         set offsetWidth(v) {
@@ -144,6 +148,13 @@ test('宽度过渡结束后交还 fit-content，不留下写死的像素宽度',
             box.offsetWidth = w
         },
     }))
+
+    // 收尾前必须先确认过渡真的装上了，否则「收尾清空」断言是空转
+    assert.strictEqual(
+        box.style.transition.startsWith('width '),
+        true,
+        '补间期间必须挂着宽度过渡'
+    )
 
     // 等补间收尾的定时器跑完
     await new Promise((resolve) => setImmediate(resolve))

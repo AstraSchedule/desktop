@@ -374,12 +374,14 @@ function swapClassContent(render) {
         render()
         return
     }
-    // 上一次补间可能还没收尾，框上还钉着上一步的像素宽度。
-    // 必须先撤掉再量，否则这里读到的「旧宽度/新宽度」都是上一步的值，补间会朝反方向跑
+    // 先读当前可见宽度，再撤宽度约束：过渡中 offsetWidth 返回的是中间值，
+    // 顺序反过来（先清 width 再量）读到的是旧内容的固有宽度，
+    // 连续切换时框会先跳回上一步的目标宽度，再重新补间
+    const from = classBox.offsetWidth
+    // 上一次补间可能还没收尾，框上还钉着上一步的像素宽度，必须撤掉才能量出这次的新目标
     clearTimeout(classBoxResizeTimer)
     classBox.style.transition = ''
     classBox.style.width = ''
-    const from = classBox.offsetWidth
     render()
     const to = classBox.offsetWidth
     if (!from || !to || from === to) return
@@ -394,6 +396,11 @@ function swapClassContent(render) {
         if (!classBox?.style) return
         classBox.style.transition = ''
         classBox.style.width = ''
+        // 伸缩期间 flex 的 space-around 一直在改课程的横坐标，收尾这一刻布局才定下来。
+        // 不在这里重定位，倒计时就停在过渡中途量到的位置，和课程错开
+        if (countdownContainer?.style && countdownContainer.style.display !== 'none') {
+            setCountdownerPosition()
+        }
     }, BOX_RESIZE_MS)
 }
 
