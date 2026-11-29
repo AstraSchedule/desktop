@@ -11,7 +11,10 @@ on:
   pull_request_review_comment:
     types: [created]
 
-# 同一个 PR 复用一组并发：不取消进行中的任务，避免刚发出的评论被 -1 打断。
+# 同一个 PR 复用一组并发，已开始的运行不打断（cancel-in-progress: false），
+# 避免刚发出的评论任务被新提交掐断。
+# 注意：GitHub 每个并发组只保留一个排队任务，快速连续推送时中间那次 pending
+# 会被后来的顶掉——被丢弃的是排队中的中间版本，不是正在跑的这次。
 concurrency:
   group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
@@ -26,7 +29,12 @@ jobs:
     # 1) 机器人自己发的评论不触发，避免自循环（如 PR-Agent 回复自己的评论）。
     # 2) issue_comment 也对普通 issue 生效，必须限定在 PR 上；否则在普通 issue
     #    下留言会触发一次注定失败的运行。
-    if: ${{ github.event.sender.type != 'Bot' && (github.event_name != 'issue_comment' || github.event.issue.pull_request) }}
+    # 3) 本仓是公开仓库，fork PR 的 pull_request 事件拿不到 Secrets（GITHUB_TOKEN
+    #    也只有只读权限），必然失败。这里直接跳过 fork PR，等内部成员提的 PR 再跑。
+    if: >-
+      ${{ github.event.sender.type != 'Bot'
+      && (github.event_name != 'issue_comment' || github.event.issue.pull_request)
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     permissions:
       contents: read
       pull-requests: write
