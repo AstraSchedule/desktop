@@ -12,13 +12,15 @@ on:
     types: [created]
 
 # 同一个 PR 一条并发道，已开始的运行不打断（cancel-in-progress: false）。
-# 自动审查与手动命令必须分成两条道：GitHub 每个并发组只保留一个排队任务，
-# 混在一条道里时，排队中的手动 /improve 会被随后的 synchronize 顶掉，而新的
-# synchronize 只跑 /review，那条手动命令就静默丢了。分开后：自动道继续用
-# 「新提交顶掉排队中的旧自动审查」（过期 commit 的审查没有价值，不该占额度），
-# 手动道独立排队，任何推送都影响不到它。
+# GitHub 每个并发组只保留一个排队任务（queue 默认 single），所以分组必须让
+# 「可被替换的」和「不可被替换的」分开：
+#   - auto 道按 PR 分组：新提交顶掉排队中的旧自动审查。过期 commit 的审查没有
+#     价值，不该占额度，这正是我们要的替换行为。
+#   - cmd 道按 comment.id 分组：每条手动命令一个独立并发组，天然不会互相顶掉。
+#     只按事件类型分组是不够的——同一 PR 先发 /review 再发 /improve，两者会落进
+#     同一个 cmd 组，第二条照样把排队的 /improve 换掉。
 concurrency:
-  group: pr-agent-${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'cmd' || 'auto' }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: pr-agent-${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && format('cmd-{0}', github.event.comment.id) || 'auto' }}-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
 
 # 顶层先清空，再由 job 精确授予（zizmor overly-broad-permissions）：
