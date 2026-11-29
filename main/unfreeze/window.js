@@ -14,6 +14,8 @@ ipcMain.on('unfreeze-open-video', () => {
 
 let unfreezeWin = null;
 let lastClassStatus = null;
+// 「忙时隐藏」开关：只在页面内 display:none，不隐藏/关闭窗口，避免窗口层级变化
+let busyHideEnabled = false;
 
 // 由调试选项设置的解冻时间（持久化在主进程侧，窗口重建/重载后立即补发）
 const DEFAULT_UNFREEZE_CONFIG = {
@@ -21,6 +23,13 @@ const DEFAULT_UNFREEZE_CONFIG = {
     endTime: '2026-12-31 13:00:00'
 };
 let unfreezeConfig = { ...DEFAULT_UNFREEZE_CONFIG };
+
+// 内容被「忙时隐藏」藏起来后，窗口本身仍在原地：必须放行鼠标，否则右下角会变成
+// 一块看不见却吞点击的 300×300。只改鼠标命中，不碰显示状态与窗口层级。
+function applyBusyHiddenState() {
+    if (!unfreezeWin || unfreezeWin.isDestroyed()) return;
+    unfreezeWin.setIgnoreMouseEvents(busyHideEnabled && !!(lastClassStatus && lastClassStatus.busy));
+}
 
 // 创建刘德华解冻动画窗口（右下角置底，默认隐藏）
 function createUnfreezeWindow(screen) {
@@ -54,10 +63,12 @@ function createUnfreezeWindow(screen) {
     unfreezeWin.loadFile(path.join(__dirname, '..', '..', 'unfreeze.html'));
     unfreezeWin.webContents.once('did-finish-load', () => {
         unfreezeWin.webContents.send('unfreeze-config', unfreezeConfig);
+        unfreezeWin.webContents.send('unfreeze-busy-hide', busyHideEnabled);
         // 课程状态未必会再变化，补发一次缓存值，保证页面能拿到当前状态
         if (lastClassStatus) {
             unfreezeWin.webContents.send('class-status-changed', lastClassStatus);
         }
+        applyBusyHiddenState();
     });
     unfreezeWin.on('closed', () => {
         unfreezeWin = null;
@@ -88,6 +99,7 @@ function forwardClassStatus(arg) {
     if (unfreezeWin && !unfreezeWin.isDestroyed()) {
         unfreezeWin.webContents.send('class-status-changed', arg);
     }
+    applyBusyHiddenState();
 }
 
 // 调试选项设置时间：校验持久化值后保存并立即下发给已存在的解冻窗口
@@ -105,4 +117,13 @@ function getUnfreezeTimes() {
     return unfreezeConfig;
 }
 
-module.exports = { createUnfreezeWindow, toggleUnfreezeWindow, destroyUnfreezeWindow, forwardClassStatus, setUnfreezeTimes, getUnfreezeTimes };
+// 调试选项切换「忙时隐藏」：记住开关并立即下发给已存在的解冻窗口
+function setBusyHideEnabled(enabled) {
+    busyHideEnabled = !!enabled;
+    if (unfreezeWin && !unfreezeWin.isDestroyed()) {
+        unfreezeWin.webContents.send('unfreeze-busy-hide', busyHideEnabled);
+    }
+    applyBusyHiddenState();
+}
+
+module.exports = { createUnfreezeWindow, toggleUnfreezeWindow, destroyUnfreezeWindow, forwardClassStatus, setUnfreezeTimes, getUnfreezeTimes, setBusyHideEnabled };

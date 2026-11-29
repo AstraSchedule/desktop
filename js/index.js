@@ -479,3 +479,15 @@ function getScheduleStatus() {
 
     return status;
 }
+
+// ===== 元旦解冻彩蛋「忙时隐藏」=====
+// 忙时：正在上课，或距下一节课开始不足 2 分钟（含上课前两分钟）。
+// 复用 getScheduleStatus 的同源判定，不再写第二套时间比较，避免与界面/状态接口漂移。
+const BUSY_HIDE_LEAD_SECONDS = 120
+
+function isBusyNow(status) {
+    if (!status) return false
+    if (status.inClass) return true
+    const next = status.nextChange
+    return !!next && next.type === 'class_start' && next.inSeconds <= BUSY_HIDE_LEAD_SECONDS
+}

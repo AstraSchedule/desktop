@@ -80,6 +80,8 @@ const PREVIEW_PROMPT_HOLD_MS = 1100
 let endBannerActive = false
 // 自动任务下发的结束横幅文案（覆盖配置里的静态文案）
 let endBannerTextOverride = null
+// 上一次下发给彩蛋窗口的课程状态指纹（type|fullName|busy），用于去重
+let lastClassStatusKey = null
 let isSecureConnection = true // 渲染态标记
 // 是否已经收到过云端（或离线缓存）下发的配置；没有配置时页面会停在 :root{display:none}
 let hasConfigFromCloud = false
@@ -647,6 +649,8 @@ function syncPreviewPromptKind() {
 
 function tick(reset = false) {
     scheduleData = rebuildScheduleData()
+    // 一帧只算一次状态快照：既上报给 /status 服务，也用于彩蛋「忙时」判定
+    const statusSnapshot = getScheduleStatus()
     setCountdownerContent()
     const previewKey = buildPreviewKey()
     scheduleData.previewKey = previewKey
@@ -677,11 +681,6 @@ function tick(reset = false) {
         } else {
             renderNow()
         }
-        // 同步课程状态给元旦解冻彩蛋窗口（上课时自动暂停播放）
-        ipcRenderer.send('class-status-changed', {
-            type: scheduleData.currentHighlight.type,
-            fullName: scheduleData.currentHighlight.fullName
-        })
         // 天气与课表配置的触发条件不同，不能合并判断：天气不参与任何反馈回路，
         // 重绘时也要刷新。启动时云端配置往往早于第一次周期 tick 到达，天气请求正是搭在
         // 这条重绘路径上，若只由时间驱动的日程变化触发，客户端会一直停在空白占位
@@ -697,11 +696,26 @@ function tick(reset = false) {
         updateClassHighlightColors(wsConnected);
         updateUIColorsForConnectionStatus(wsConnected);
     }
+    // 同步课程状态给元旦解冻彩蛋窗口（上课时自动暂停播放，忙时隐藏彩蛋内容）。
+    // 不能只挂在 stateChanged 分支里：上课前 2 分钟这个边界落在课间中段，日程状态
+    // 根本没有变化，若按状态变化触发就永远不会发出，提前隐藏等于没实现。
+    // 按载荷去重，避免每秒无意义地重复下发。
+    const classStatusPayload = {
+        type: scheduleData.currentHighlight.type,
+        fullName: scheduleData.currentHighlight.fullName,
+        busy: isBusyNow(statusSnapshot)
+    }
+    const classStatusKey = [classStatusPayload.type, classStatusPayload.fullName, classStatusPayload.busy].join('|')
+    // reset（配置下发、改课、窗口状态变化）视为强制重新同步，不吃去重
+    if (reset || classStatusKey !== lastClassStatusKey) {
+        lastClassStatusKey = classStatusKey
+        ipcRenderer.send('class-status-changed', classStatusPayload)
+    }
     // noinspection JSUnresolvedReference
     lastScheduleData = $.extend(true, {}, scheduleData);
     lastScheduleData.wsConnected = wsConnected; // 保存连接状态用于比较
     // 状态接口（3011 端口 /status）的唯一数据源：与界面同帧、同一份状态
-    ipcRenderer.send('schedule-status', getScheduleStatus());
+    ipcRenderer.send('schedule-status', statusSnapshot);
 }
 
 // 使用对齐系统秒的调度，避免 20ms 轮询
