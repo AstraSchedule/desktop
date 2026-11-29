@@ -31,10 +31,15 @@ jobs:
     #    下留言会触发一次注定失败的运行。
     # 3) 本仓是公开仓库，fork PR 的 pull_request 事件拿不到 Secrets（GITHUB_TOKEN
     #    也只有只读权限），必然失败。这里直接跳过 fork PR，等内部成员提的 PR 再跑。
+    # 4) 评论命令在基仓库上下文运行，能拿到 API Key 和可写的 GITHUB_TOKEN；
+    #    公开仓库若不校验评论者，任何人都能刷 /review 消耗额度，并让模型处理
+    #    外部提交的 diff（提示注入）。只放行仓库成员/协作者/所有者。
     if: >-
       ${{ github.event.sender.type != 'Bot'
       && (github.event_name != 'issue_comment' || github.event.issue.pull_request)
-      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (github.event_name == 'pull_request'
+          || contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
     permissions:
       contents: read
       pull-requests: write
