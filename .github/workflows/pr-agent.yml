@@ -1,0 +1,89 @@
+name: PR-Agent
+
+on:
+  # 新 PR / 重新打开 / 转为 ready 时自动 describe + review；
+  # synchronize 用于「已有 PR 推新提交」时重跑 review（见下方 PUSH_COMMANDS）。
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  # 支持在 PR 评论里用 /review、/describe、/improve 等命令按需触发。
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+# 同一个 PR 复用一组并发，已开始的运行不打断（cancel-in-progress: false），
+# 避免刚发出的评论任务被新提交掐断。
+# 注意：GitHub 每个并发组只保留一个排队任务，快速连续推送时中间那次 pending
+# 会被后来的顶掉——被丢弃的是排队中的中间版本，不是正在跑的这次。
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+# 顶层先清空，再由 job 精确授予（zizmor overly-broad-permissions）：
+# 只需要读代码、在 PR/issue 上写评论。PR-Agent 默认不推送代码
+# （committable_code_suggestions=false），所以不给 contents: write。
+permissions: {}
+
+jobs:
+  pr-agent:
+    # 1) 机器人自己发的评论不触发，避免自循环（如 PR-Agent 回复自己的评论）。
+    # 2) issue_comment 也对普通 issue 生效，必须限定在 PR 上；否则在普通 issue
+    #    下留言会触发一次注定失败的运行。
+    # 3) 本仓是公开仓库，fork PR 的 pull_request 事件拿不到 Secrets（GITHUB_TOKEN
+    #    也只有只读权限），必然失败。这里直接跳过 fork PR，等内部成员提的 PR 再跑。
+    # 4) 评论命令在基仓库上下文运行，能拿到 API Key 和可写的 GITHUB_TOKEN；
+    #    公开仓库若不校验评论者，任何人都能刷 /review 消耗额度，并让模型处理
+    #    外部提交的 diff（提示注入）。只放行仓库成员/协作者/所有者。
+    if: >-
+      ${{ github.event.sender.type != 'Bot'
+      && (github.event_name != 'issue_comment' || github.event.issue.pull_request)
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (github.event_name == 'pull_request'
+          || contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # action 按 commit SHA 固定（v0.50.0）。它是 Docker action，运行时镜像由上游
+      # action.yaml 指向滚动 tag；若要连镜像一起锁死，改成 docker://pragent/pr-agent@sha256:...
+      # 并自行传 env（见该仓库 SECURITY.md#enhanced-security-with-docker-digest）。
+      - name: PR-Agent
+        uses: The-PR-Agent/pr-agent@e673a02076ce09a4726c3d0c3cc85780e59ca52b
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+          # 模型走 Anthropic 兼容协议：model 以 anthropic/ 前缀声明 provider，
+          # 端点与密钥由 LiteLLM 原生的 ANTHROPIC_API_BASE / ANTHROPIC_API_KEY 传入。
+          # 换成 /v1/messages 兼容的其它网关时，改这两个 Secret 即可，无需改本文件。
+          ANTHROPIC_API_BASE: ${{ secrets.PR_AGENT_API_BASE }}
+          ANTHROPIC_API_KEY: ${{ secrets.PR_AGENT_API_KEY }}
+
+          # 依次回退：主模型失败（限流/超时/5xx）后自动尝试下一个。
+          # 逗号分隔字符串，PR-Agent 内部按逗号切分；不能写成 JSON 数组字面量。
+          CONFIG__MODEL: anthropic/gpt-6.2-astra
+          CONFIG__FALLBACK_MODELS: anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5
+
+          # 这几个模型都不在 PR-Agent 内置 token 表里，缺这个值会直接抛
+          # "Unable to resolve a positive input-token limit for model ..."。
+          # 它只是补上缺失的模型上限；实际输入预算还会被 config.max_model_tokens
+          # （默认 32000）夹紧，所以这里写成与最终生效值一致的 32000，避免误解。
+          CONFIG__CUSTOM_MODEL_MAX_TOKENS: '32000'
+
+          CONFIG__RESPONSE_LANGUAGE: zh-CN
+
+          # PR-Agent 默认会给请求带 temperature=0.2（[config] temperature），
+          # 但本网关的模型只接受默认值 1，会直接 400：
+          # "Unsupported value: 'temperature' does not support 0.2 with this model"。
+          # 这几个模型全部不发送 temperature（实测匹配按 / 后的模型名生效）。
+          CONFIG__NO_TEMPERATURE_MODELS: gpt-6.2-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5
+
+          # 只在新 PR 上自动跑 describe + review；improve（生成并推送改进建议）
+          # 成本高且会改动 PR 内容，保持手动触发：在评论里发 /improve。
+          GITHUB_ACTION_CONFIG__AUTO_IMPROVE: 'false'
+
+          # 新提交推送到已有 PR 时只重跑 review（不重写 PR 描述）。
+          GITHUB_ACTION_CONFIG__HANDLE_PUSH_TRIGGER: 'true'
+          GITHUB_ACTION_CONFIG__PUSH_COMMANDS: /review
