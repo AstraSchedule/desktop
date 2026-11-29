@@ -173,7 +173,8 @@ jobs:
           $yml = Get-ChildItem -Path dist -File | Where-Object { $_.Name -eq $channelFile } | Select-Object -First 1
           if (-not $yml) { Write-Error "$channelFile not found."; exit 1 }
 
-          # OSS 偶发 5xx / 网络抖动不再让整条发布半途而废：无限重试 + 线性退避（单次最长 120s）。
+          # OSS 偶发 5xx / 网络抖动不再让整条发布半途而废：失败立即重试，不做退避等待。
+          # aws s3 cp 每次尝试本身就是一次网络往返，天然构成间隔；再加 sleep 只会拖慢构建。
           # 兜底是 job 的 timeout-minutes（6 小时）：超时任务变红，publish_release 不执行，
           # 宁可不发 Release，也不发没有 OSS 镜像的 Release。
           function Push-OSS([string]$local, [string]$key) {
@@ -186,9 +187,7 @@ jobs:
                 Write-Host "Uploaded $key on attempt $attempt"
                 return
               }
-              $delay = [Math]::Min(120, 10 * $attempt)
-              Write-Warning "上传 $key 失败（exit $LASTEXITCODE），$delay 秒后重试（无限重试，不中断）"
-              Start-Sleep -Seconds $delay
+              Write-Warning "上传 $key 失败（exit $LASTEXITCODE），立即重试（无限重试，不中断）"
             }
           }
 
