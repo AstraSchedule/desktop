@@ -48,6 +48,16 @@
     font-weight: 600;
 }
 
+/* 背景框：负责底色、圆角、内边距与宽度缓动。
+   过渡动画的分工是「长度用缓动伸缩、透明度只给文字」，
+   所以背景框必须与文字层分开：框本身始终不透明，只有里面的
+   .classContainer 做淡入淡出，避免整框淡出时透出下层内容。 */
+.classBox {
+    /* 贴合自身内容宽度，宽度才能随内容变化而缓动伸缩；
+       若用默认 block 宽度跟随父级，内容变了框也不会变，长度过渡就无从谈起。 */
+    width: fit-content;
+}
+
 .classContainer {
     font-family: YouYuan, serif;
     position: relative;
@@ -211,6 +221,14 @@
     color: rgba(255, 255, 255, 1);
     display: inline;
     font-family: Rec, serif;
+}
+
+/* 上课时缩小态倒计时的水平位置：默认居中，pos-left 时靠屏幕左侧。
+   位置由托盘「上课显示」菜单选择，见 renderer.js 的 applyMiniCountdownPosition。 */
+/*noinspection CssUnresolvedCustomProperty*/
+.miniCountdown.pos-left {
+    left: var(--container-space);
+    transform: none;
 }
 
 /*noinspection CssUnresolvedCustomProperty*/
