@@ -19,11 +19,14 @@ on:
 #   - opened / reopened / ready_for_review 各自一组：这些事件要跑 describe（写 PR
 #     描述），被推送顶掉就会出现「PR 已重开但没有描述」。它们不互相顶，也不被
 #     synchronize 顶。
+#   必须用 github.event.action 而不是 github.event_name：pull_request 的 opened、
+#   reopened、ready_for_review、synchronize 四种 action 的 event_name 全都是
+#   pull_request，用 event_name 根本分不开，等于没分组。
 #   - 手动命令按 comment.id 分组：每条命令一个独立并发组，天然不会互相顶掉。
 #     只按「自动/手动」二分是不够的——同一 PR 先发 /review 再发 /improve，两者
 #     会落进同一个 cmd 组，第二条照样把排队的 /improve 换掉。
 concurrency:
-  group: pr-agent-${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && format('cmd-{0}', github.event.comment.id) || github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: pr-agent-${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && format('cmd-{0}', github.event.comment.id) || github.event.action }}-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
 
 # 顶层先清空，再由 job 精确授予（zizmor overly-broad-permissions）：
