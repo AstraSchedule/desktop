@@ -105,6 +105,30 @@ test('本周内跨空档：周五放学遇到周六休、周日有课则预览�
     assert.strictEqual(new Date(preview.date).getDate(), 20)
 })
 
+// 「跨天有课」的边界是「最多隔一天」：周五放学、周六周日都没课、周一才有课，
+// 隔了两天就属于周末，不能再叫跨天有课，也不能替换课表。
+test('周五放学到周一才上课算周末，不预览也不播跨天提示', () => {
+    const {context} = setup(FIXED_NOW, buildConfig())
+
+    const friday = new Date(2026, 8, 18) // 2026-09-18 是周五，周一才有课
+    const preview = plain(context.findPreviewDay(friday, 5))
+
+    assert.strictEqual(preview, null, '隔了两天不算跨天有课')
+    assert.strictEqual(context.getPreviewPromptKind(preview), 'weekend', '应走周末分支')
+})
+
+// 同一条边界的另一侧：周六放学、周日休、周一有课，只隔一天仍是跨天有课。
+test('周六放学隔一天到周一仍算跨天有课', () => {
+    const {context} = setup(FIXED_NOW, buildConfig())
+
+    const saturday = new Date(2026, 8, 19) // 2026-09-19 是周六
+    const preview = plain(context.findPreviewDay(saturday, 6))
+
+    assert.strictEqual(preview.day, 1, '跳到周一')
+    assert.strictEqual(preview.offset, 2, '隔一天即 offset=2')
+    assert.strictEqual(context.getPreviewPromptKind(preview), 'crossday')
+})
+
 // issue #72 补充说明：本自然周没课但下一天有课（本周日课、下周一课）时，
 // 周日放学要显示下周一课表——预览允许跨自然周，不能被周界截断。
 test('跨自然周：周日放学预览下周一课表', () => {
