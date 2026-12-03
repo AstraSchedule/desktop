@@ -30,15 +30,31 @@ function baseConfig() {
 }
 
 // 在给定时刻求 isBusyNow(getScheduleStatus())：两个函数都来自仓库的 js/index.js
-function busyAt(hour, minute, second = 0) {
+function busyAt(hour, minute, second = 0, config = baseConfig()) {
     const clock = createClock(new Date(2026, 8, 15, hour, minute, second, 0))
     const {context} = loadRendererScripts({
         clock,
         storage: createStorage(),
-        config: baseConfig(),
+        config,
         ipc: createIpcStub(),
     })
     return vm.runInContext('isBusyNow(getScheduleStatus())', context)
+}
+
+// 前一日（周一）末节上到 23:59，归一化下课时刻是 24:00；周二只有文本时段、没有课。
+// 这是唯一会让下课窗口落进「今天」之外的配置。
+// 注意不能把次日 timetable 指向不存在的键：getScheduleData 会在加载时直接崩溃，
+// 那不是这条判定该覆盖的输入。
+function crossMidnightConfig() {
+    const config = baseConfig()
+    config.timetable = {
+        '常日': {'10:00-10:40': 1, '10:50-11:30': 2},
+        '夜': {'23:20-23:59': 1},
+        '无课': {'00:00-23:59': '放学'},
+    }
+    config.daily_class[1] = {classList: ['语文'], timetable: '夜'}
+    config.daily_class[2] = {classList: ['语文'], timetable: '无课'}
+    return config
 }
 
 test('上课中判定为忙', () => {
@@ -55,8 +71,32 @@ test('上课前 2 分钟内判定为忙（含边界）', () => {
     assert.strictEqual(busyAt(10, 49, 30), true)
 })
 
+test('下课后 2 分钟内判定为忙（含边界）', () => {
+    // 第 2 节 10:00-10:40，按 +1 分钟惯例 10:41 才是真实下课时刻
+    assert.strictEqual(busyAt(10, 40, 30), true, '还在上课')
+    assert.strictEqual(busyAt(10, 41), true, '刚下课，secondsAgo=0')
+    assert.strictEqual(busyAt(10, 42, 59), true, '下课 1 分 59 秒仍算忙')
+    assert.strictEqual(busyAt(10, 43), true, '正好 2 分钟，含边界')
+    assert.strictEqual(busyAt(10, 43, 1), false, '超过 2 分钟即恢复显示')
+    assert.strictEqual(busyAt(10, 45), false, '离下一节还有 5 分钟，不算忙')
+})
+
 test('当天课程结束、以及原生日程无课时都不算忙', () => {
     assert.strictEqual(busyAt(12, 0), false, 'nextChange 为空时不得因兜底误判')
+})
+
+test('前一日末节跨到零点时，下课后两分钟窗口延续到次日凌晨', () => {
+    const config = crossMidnightConfig()
+    assert.strictEqual(busyAt(0, 0, 0, config), true, '24:00 下课，窗口刚开始')
+    assert.strictEqual(busyAt(0, 1, 59, config), true, '凌晨仍在两分钟内')
+    assert.strictEqual(busyAt(0, 2, 0, config), true, '正好两分钟，含边界')
+    assert.strictEqual(busyAt(0, 2, 1, config), false, '超过两分钟即恢复显示')
+    assert.strictEqual(busyAt(10, 0, 0, config), false, '正常时段不因跨午夜回看误判')
+})
+
+test('前一日有课但正常时段下课的，不会被当成跨午夜窗口', () => {
+    // 周一、周二都用 '常日'：周一 11:31 下课，换算到今天是几千秒前
+    assert.strictEqual(busyAt(0, 1, 0, baseConfig()), false, '昨天 11:31 下课，凌晨早已超窗')
 })
 
 test('彩蛋页面收到忙状态后用 display:none 隐藏内容，恢复时还原', () => {
@@ -160,6 +200,24 @@ test('跨过上课前 2 分钟边界时必须补发状态（日程状态本身�
     assert.strictEqual(forwarded[0].args[0].busy, true, '10:48:00 应进入忙时')
     // 该课间在作息表里没有条目，日程高亮为 null：说明这一帧没有任何日程状态变化，
     // 下发完全由 busy 翻转驱动。若把发送留在 stateChanged 分支里，这条断言必然失败。
+    assert.strictEqual(forwarded[0].args[0].type, null, '日程状态确实没变，验证是 busy 驱动下发')
+})
+
+test('跨过下课后 2 分钟边界时必须补发状态（日程状态本身没变）', () => {
+    const clock = createClock(new Date(2026, 8, 15, 10, 42, 59, 0))
+    const {context, ipc} = setupBusyTick(clock)
+
+    vm.runInContext('tick()', context)
+    let last = ipc.sent.filter((m) => m.channel === 'class-status-changed').pop()
+    assert.strictEqual(last.args[0].busy, true, '10:42:59 仍在下课后窗口内')
+
+    clock.set(new Date(2026, 8, 15, 10, 43, 1, 0))
+    ipc.sent.length = 0
+    vm.runInContext('tick()', context)
+
+    const forwarded = ipc.sent.filter((m) => m.channel === 'class-status-changed')
+    assert.strictEqual(forwarded.length, 1, '窗口结束必须补发一次，否则彩蛋一直藏着')
+    assert.strictEqual(forwarded[0].args[0].busy, false, '10:43:01 应退出忙时')
     assert.strictEqual(forwarded[0].args[0].type, null, '日程状态确实没变，验证是 busy 驱动下发')
 })
 

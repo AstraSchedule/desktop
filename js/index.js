@@ -395,6 +395,34 @@ function getSubjectCatalog() {
     }));
 }
 
+// 作息表里最后一个课时的归一化下课分钟（结束时间 +1，与 lessons 同源）；没有数字课时返回 null
+function latestLessonEndMinutes(dayTimetable) {
+    let latest = null;
+    for (const range of Object.keys(dayTimetable)) {
+        const classIndex = dayTimetable[range];
+        // 文本时段（课间/晚读/放学…）的 value 是字符串，不是课程序号
+        if (typeof classIndex !== 'number' || classIndex < 0) continue;
+        const endMinutes = clockToMinutes(range.split('-')[1]) + 1;
+        if (latest === null || endMinutes > latest) latest = endMinutes;
+    }
+    return latest;
+}
+
+// 跨午夜的下课窗口：前一日末节 23:59 归一化后是 24:00，即今天的 00:00，
+// 这个窗口属于「今天」的 lastClassEnd 之外，需要回看前一天。正常时段的换算结果
+// 必然是几千秒以上的正数，天然不会落进两分钟窗口，所以无需额外判空。
+function applyPreviousDayClassEnd(status, dayOfWeek, nowTotalSeconds) {
+    const previousDay = scheduleConfig.daily_class?.[(dayOfWeek + 6) % 7];
+    const dayTimetable = scheduleConfig.timetable?.[previousDay?.timetable];
+    if (!dayTimetable) return;
+    const endMinutes = latestLessonEndMinutes(dayTimetable);
+    if (endMinutes === null) return;
+    status.lastClassEnd = {
+        at: minutesToClock(endMinutes),
+        secondsAgo: nowTotalSeconds - (endMinutes * 60 - 86400)
+    };
+}
+
 // 供 /status 使用：把当前状态压成一份可 JSON 序列化的快照
 function getScheduleStatus() {
     const now = getCurrentEditedDate();
@@ -411,6 +439,9 @@ function getScheduleStatus() {
         currentLesson: null,
         nextLesson: null,
         nextChange: null,
+        // 最近一次已下课的时刻，供「忙时隐藏」判断下课后的两分钟窗口；
+        // 与 nextChange 一样始终出现在快照里，避免 /status 的字段形状随时段变化
+        lastClassEnd: null,
         // /subjects：今天课表上的科目（下面按课序填充）
         subjects: [],
         // /subjects：配置里的全部科目，今天没课也能拿到清单
@@ -419,7 +450,11 @@ function getScheduleStatus() {
 
     const dailyClass = scheduleConfig.daily_class?.[dayOfWeek];
     const dayTimetable = scheduleConfig.timetable?.[dailyClass?.timetable];
-    if (!dayTimetable) return status;
+    if (!dayTimetable) {
+        // 今天没排课，但昨天末节可能刚好上到 24:00，窗口落在今天凌晨
+        applyPreviousDayClassEnd(status, dayOfWeek, nowTotalSeconds);
+        return status;
+    }
 
     const lessons = Object.keys(dayTimetable)
         // 文本时段（课间/晚读/放学…）的 value 是字符串，不是课程序号，不参与状态判定
@@ -455,6 +490,19 @@ function getScheduleStatus() {
         endAt: minutesToClock(lesson.endMinutes)
     });
 
+    // 最近一次已下课的时刻：结束时间按 +1 分钟惯例归一到真实下课分钟，
+    // 与 nextChange.class_end 的 calculateCountdown 保持一致。
+    // 「忙时隐藏」要靠它判断下课后的两分钟窗口——nextChange 只指向未来，看不到已经过去的课。
+    const lastEnded = lessons.findLast((lesson) => lesson.endMinutes * 60 <= nowTotalSeconds);
+    if (lastEnded) {
+        status.lastClassEnd = {
+            at: minutesToClock(lastEnded.endMinutes),
+            secondsAgo: nowTotalSeconds - lastEnded.endMinutes * 60
+        };
+    }
+    // 今天还没下过课：可能是昨天末节跨到了零点
+    if (!status.lastClassEnd) applyPreviousDayClassEnd(status, dayOfWeek, nowTotalSeconds);
+
     const currentLesson = lessons.find((lesson) => isClassCurrent(lesson.startTime, lesson.endTime, currentTime));
     // 严格晚于当前秒的下一节；课间与上课中都取同一份结果
     const nextLesson = lessons.find((lesson) => lesson.startMinutes * 60 > nowTotalSeconds);
@@ -481,13 +529,16 @@ function getScheduleStatus() {
 }
 
 // ===== 元旦解冻彩蛋「忙时隐藏」=====
-// 忙时：正在上课，或距下一节课开始不足 2 分钟（含上课前两分钟）。
+// 忙时：正在上课、上课前 2 分钟内，或刚下课 2 分钟内。
 // 复用 getScheduleStatus 的同源判定，不再写第二套时间比较，避免与界面/状态接口漂移。
 const BUSY_HIDE_LEAD_SECONDS = 120
+const BUSY_HIDE_AFTER_SECONDS = 120
 
 function isBusyNow(status) {
     if (!status) return false
     if (status.inClass) return true
     const next = status.nextChange
-    return !!next && next.type === 'class_start' && next.inSeconds <= BUSY_HIDE_LEAD_SECONDS
+    if (next?.type === 'class_start' && next.inSeconds <= BUSY_HIDE_LEAD_SECONDS) return true
+    // 下课后：lastClassEnd 由 getScheduleStatus 按同一份课时表算出，secondsAgo 越大表示下课越久
+    return status.lastClassEnd?.secondsAgo <= BUSY_HIDE_AFTER_SECONDS
 }

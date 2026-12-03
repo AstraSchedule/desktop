@@ -72,6 +72,16 @@ test('课间：不在上课，下一次变动是下一节课开始', () => {
     assert.deepStrictEqual(status.nextChange, {type: 'class_start', at: '08:50', inSeconds: 300})
 })
 
+test('lastClassEnd 始终存在：课程结束后指向最后一节的下课时刻', () => {
+    const {context, clock} = setup(DAY)
+    const before = statusAt(clock, context, 8, 10)
+    assert.strictEqual(before.lastClassEnd, null, '还没下过课时为 null，字段本身必须在')
+
+    const after = statusAt(clock, context, 9, 40)
+    // '09:30-23:59': '放学' 是文本时段，不参与课时；最后一节是 08:50-09:29，下课 09:30
+    assert.deepStrictEqual(after.lastClassEnd, {at: '09:30', secondsAgo: 600})
+})
+
 test('当天课程结束后：nextLesson 与 nextChange 都为 null', () => {
     const {context, clock} = setup(DAY)
     const status = statusAt(clock, context, 9, 40)
