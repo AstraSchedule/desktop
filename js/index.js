@@ -111,21 +111,21 @@ function getPreviewPromptLines(kind) {
     return String(text).split(/\r?\n/).map(line => line.trim()).filter(line => line !== '')
 }
 
-// 预览分支：明天有课 / 跨天有课（明天没课、之后有课）/ 自然周没课
+// 预览分支：明天有课 / 跨天有课（明天没课、隔一天后有课）/ 周末（隔两天以上都没课）
 function getPreviewPromptKind(preview) {
     if (!preview) return 'weekend'
     return preview.offset === 1 ? 'tomorrow' : 'crossday'
 }
 
-// 明日课程预览的目标日：从明天起在服务端下发的 7 天窗口（当日算起共 7 天）内，
-// 取第一个有课的日子。找不到就返回 null——此时只隐藏倒计时，课表与日期维持当天不变。
+// 明日课程预览的目标日：明天与后天（最多隔一天）内取第一个有课的日子。
+// 再往后就算「周末」——返回 null，只隐藏倒计时，课表与日期维持当天不变。
 function findPreviewDay(now, todayDay) {
-    for (let offset = 1; offset <= 6; offset++) {
+    for (let offset = 1; offset <= 2; offset++) {
         const day = (todayDay + offset) % 7;
         if (!dayHasClass(day)) continue;
         const date = new Date(now);
         date.setDate(date.getDate() + offset);
-        // offset 决定过渡提示走「明日有课」还是「跨天有课」分支
+        // offset 决定过渡提示走「明日有课」（1）还是「跨天有课」（2）分支
         return {day: day, date: date, offset: offset};
     }
     return null;
