@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"/>
+  <meta content="IE=edge" http-equiv="X-UA-Compatible"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'"/>
+  <title>文件传输</title>
+  <link href="css/transfer.css" rel="stylesheet" type="text/css"/>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div>
+      <h1>文件传输</h1>
+      <div class="muted" id="deviceInfo">设备加载中…</div>
+    </div>
+    <div class="actions">
+      <button class="secondary" id="refreshBtn" type="button">刷新配对码</button>
+      <button class="secondary" id="endBtn" type="button" disabled>结束配对</button>
+    </div>
+  </header>
+
+  <div class="banner error hidden" id="errorBanner" role="alert"></div>
+  <output class="banner ok hidden" id="receivedBanner"></output>
+
+  <main class="grid">
+    <section class="card pairCard">
+      <h2>手机扫码配对</h2>
+      <div id="pairLoading" class="muted">正在准备配对会话…</div>
+      <div id="pairActive" class="hidden">
+        <img id="qrImg" alt="配对二维码" width="236" height="236"/>
+        <div class="codeRow">
+          <span class="muted">配对码</span>
+          <strong id="pairCode">--------</strong>
+        </div>
+        <div class="muted" id="pairExpiry"></div>
+        <div class="url" id="pairUrl"></div>
+        <p class="hint">手机扫码，或在浏览器打开上传页输入配对码即可加入。手机只能看到本机主动发送的文件。</p>
+      </div>
+      <div id="pairExpired" class="hidden">
+        <div class="expiredBox">
+          <div class="muted">当前配对已过期，请在电脑上刷新配对码。</div>
+          <button id="renewBtn" type="button">刷新配对码</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>发送文件给手机</h2>
+      <div id="noParticipants" class="muted">等待手机扫码加入…</div>
+      <div id="participantList" class="list"></div>
+      <div id="sendingBox" class="progressBox hidden">
+        <div class="fileName" id="sendingName"></div>
+        <div class="progress"><i id="sendingBar"></i></div>
+        <div class="status" id="sendingText"></div>
+      </div>
+      <p class="hint">只有你在会话里选中并发送的文件，才会出现在对应手机的收件列表里；手机无法浏览电脑里的其他文件。</p>
+    </section>
+  </main>
+
+  <section class="card">
+    <div class="cardHead">
+      <h2>最近记录（14 天内）</h2>
+      <button class="secondary small" id="openDirBtn" type="button">打开下载文件夹</button>
+    </div>
+    <div id="downloadBox" class="progressBox hidden">
+      <div class="fileName" id="downloadingName"></div>
+      <div class="progress"><i id="downloadingBar"></i></div>
+      <div class="status" id="downloadingText"></div>
+    </div>
+    <div id="recordList" class="list"></div>
+    <div id="noRecords" class="muted">暂无文件记录</div>
+  </section>
+
+  <footer class="muted" id="downloadDirInfo"></footer>
+</div>
+<script src="js/transfer.js" type="text/javascript"></script>
+</body>
+</html>
