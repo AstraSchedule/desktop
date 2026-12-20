@@ -75,8 +75,10 @@ jobs:
 
           # 依次回退：主模型失败（限流/超时/5xx）后自动尝试下一个。
           # 逗号分隔字符串，PR-Agent 内部按逗号切分；不能写成 JSON 数组字面量。
-          CONFIG__MODEL: anthropic/gpt-6.2-astra
-          CONFIG__FALLBACK_MODELS: anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5
+          # 模型名来自组织级 Actions 变量（Settings → Secrets and variables → Actions → Variables），
+          # 换模型只需改组织变量，无需逐仓提 PR；变量缺失时回退到下方默认值。
+          CONFIG__MODEL: ${{ vars.PR_AGENT_MODEL || 'anthropic/gpt-6.3-astra' }}
+          CONFIG__FALLBACK_MODELS: ${{ vars.PR_AGENT_FALLBACK_MODELS || 'anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5' }}
 
           # 这几个模型都不在 PR-Agent 内置 token 表里，缺这个值会直接抛
           # "Unable to resolve a positive input-token limit for model ..."。
@@ -90,7 +92,8 @@ jobs:
           # 但本网关的模型只接受默认值 1，会直接 400：
           # "Unsupported value: 'temperature' does not support 0.2 with this model"。
           # 这几个模型全部不发送 temperature（实测匹配按 / 后的模型名生效）。
-          CONFIG__NO_TEMPERATURE_MODELS: gpt-6.2-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5
+          # 与上面的模型列表保持一致（组织变量 PR_AGENT_NO_TEMPERATURE_MODELS）。
+          CONFIG__NO_TEMPERATURE_MODELS: ${{ vars.PR_AGENT_NO_TEMPERATURE_MODELS || 'gpt-6.3-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5' }}
 
           # 只在新 PR 上自动跑 describe + review；improve（生成并推送改进建议）
           # 成本高且会改动 PR 内容，保持手动触发：在评论里发 /improve。
