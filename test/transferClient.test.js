@@ -63,7 +63,7 @@ test('createTransferClient 组装路径与查询参数', async () => {
         const client = createTransferClient({getBaseUrl: () => baseUrl(server), userAgent: 'Astra/1'})
         const res = await client.listRecords('device-token', 'in')
         assert.deepStrictEqual(res, {records: []})
-        assert.strictEqual(seen.url, '/transfer/records?box=in')
+        assert.strictEqual(seen.url, '/api/transfer/records?box=in')
         assert.strictEqual(seen.auth, 'Bearer device-token')
         assert.strictEqual(seen.ua, 'Astra/1')
     } finally {
@@ -146,5 +146,52 @@ test('downloadFromStorage 流式落盘并校验长度', async () => {
     } finally {
         server.close()
         fs.rmSync(tmpDir, {recursive: true, force: true})
+    }
+})
+
+
+test('downloadFromStorage 目标已存在时失败且不删除原文件', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-transfer-'))
+    const destPath = path.join(tmpDir, 'exists.txt')
+    fs.writeFileSync(destPath, 'keep-me')
+    const server = await startServer((req, res) => {
+        res.writeHead(200, {'Content-Length': '3'})
+        res.end('new')
+    })
+    try {
+        await assert.rejects(() => downloadFromStorage({url: baseUrl(server) + '/f', destPath}))
+        assert.strictEqual(fs.readFileSync(destPath, 'utf8'), 'keep-me')
+    } finally {
+        server.close()
+        fs.rmSync(tmpDir, {recursive: true, force: true})
+    }
+})
+
+test('requestJson 响应中途断开时拒绝而不是挂起', async () => {
+    const server = await startServer((req, res) => {
+        res.writeHead(200, {'Content-Type': 'application/json', 'Content-Length': '100'})
+        res.write('{"partial":')
+        setTimeout(() => res.socket.destroy(), 20)
+    })
+    try {
+        await assert.rejects(() => requestJson(baseUrl(server) + '/x', {timeoutMs: 5000}))
+    } finally {
+        server.close()
+    }
+})
+
+test('createTransferClient 使用 /api/transfer 前缀', async () => {
+    let seenUrl = ''
+    const server = await startServer((req, res) => {
+        seenUrl = req.url
+        res.writeHead(200, {'Content-Type': 'application/json'})
+        res.end('{}')
+    })
+    try {
+        const client = createTransferClient({getBaseUrl: () => baseUrl(server)})
+        await client.getDevice('t')
+        assert.strictEqual(seenUrl, '/api/transfer/device/me')
+    } finally {
+        server.close()
     }
 })

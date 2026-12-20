@@ -27,10 +27,14 @@ const state = {
     failedDownloads: new Set()
 }
 
+function currentBaseUrl() {
+    return ctx.getProtocols().agreement + '://' + ctx.getServer()
+}
+
 function init(options) {
     ctx = options
     api = createTransferClient({
-        getBaseUrl: () => ctx.getProtocols().agreement + '://' + ctx.getServer(),
+        getBaseUrl: currentBaseUrl,
         userAgent: ctx.userAgent || ''
     })
     if (ipcRegistered) return
@@ -159,13 +163,16 @@ function clearStoredDevice() {
 }
 
 async function ensureDevice(forceNew) {
+    const baseUrl = currentBaseUrl()
+    // 设备凭证只属于签发它的服务器：切换服务器后不把旧凭证发给新服务器
+    if (state.device && state.device.baseUrl !== baseUrl) state.device = null
     if (!forceNew && state.device?.token) return state.device
     if (!forceNew) {
         const saved = ctx.store.get('transferDevice')
-        if (saved?.code && saved.token) {
+        if (saved?.code && saved.token && saved.baseUrl === baseUrl) {
             try {
                 const me = await api.getDevice(saved.token)
-                const device = {code: me.code, token: saved.token, name: me.name || ''}
+                const device = {code: me.code, token: saved.token, name: me.name || '', baseUrl}
                 ctx.store.set('transferDevice', device)
                 state.device = device
                 return device
@@ -176,7 +183,7 @@ async function ensureDevice(forceNew) {
         }
     }
     const reg = await api.registerDevice('教室电脑')
-    const device = {code: reg.code, token: reg.token, name: reg.name || ''}
+    const device = {code: reg.code, token: reg.token, name: reg.name || '', baseUrl}
     ctx.store.set('transferDevice', device)
     state.device = device
     return device
@@ -200,7 +207,16 @@ async function refreshRecords(device) {
     state.records = Array.isArray(res?.records) ? res.records : []
 }
 
-async function newSession() {
+let creatingSession = null
+
+function newSession() {
+    if (!creatingSession) {
+        creatingSession = doNewSession().finally(() => { creatingSession = null })
+    }
+    return creatingSession
+}
+
+async function doNewSession() {
     state.error = null
     state.pollError = null
     let device = await ensureDevice()
@@ -241,10 +257,9 @@ async function endSession() {
     } catch (e) {
         if (e.status !== 404) state.error = '结束配对失败：' + e.message
     }
-    state.session = null
+    // 保留会话对象并标记为已结束，界面显示“已过期/刷新配对码”而不是一直“加载中”
+    session.active = false
     state.participants = []
-    state.processedIds.clear()
-    state.failedDownloads.clear()
     pushState()
 }
 
@@ -386,7 +401,6 @@ async function pickAndSend(receiverCode) {
             const st = fs.statSync(filePath)
             return {path: filePath, name: sanitizeFileName(path.basename(filePath)), size: st.size}
         })
-        if (metas.some((m) => m.size <= 0)) throw new Error('不能发送空文件')
         const device = await ensureDevice()
         const payload = {
             sessionId: state.session.id,
@@ -409,12 +423,13 @@ async function pickAndSend(receiverCode) {
                 fileSize: meta.size,
                 userAgent: ctx.userAgent || '',
                 onProgress: (ratio) => {
+                    if (!state.sending) return
                     state.sending.percent = Math.round(ratio * 100)
                     const now = Date.now()
                     if (now - lastPush > 120) { lastPush = now; pushState() }
                 }
             })
-            state.sending.percent = 100
+            if (state.sending) state.sending.percent = 100
             pushState()
             await api.confirmItem(device.token, item.id)
         }

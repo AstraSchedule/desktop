@@ -44,6 +44,12 @@ function requestJson(urlString, options) {
             rejectUnauthorized: true
         }, (res) => {
             const chunks = []
+            const onBroken = (err) => {
+                clearTimeout(deadline)
+                reject(err || new Error('响应中断'))
+            }
+            res.on('error', onBroken)
+            res.on('aborted', () => onBroken(new Error('响应中断')))
             res.on('data', (c) => chunks.push(c))
             res.on('end', () => {
                 clearTimeout(deadline)
@@ -74,7 +80,7 @@ function createTransferClient(options) {
     const userAgent = options.userAgent || ''
     function call(method, pathname, opts) {
         opts = opts || {}
-        return requestJson(getBaseUrl() + pathname, {
+        return requestJson(getBaseUrl() + '/api' + pathname, {
             method,
             token: opts.token,
             body: opts.body,
@@ -145,6 +151,8 @@ function uploadToStorage(opts) {
             headers
         }, (res) => {
             const chunks = []
+            res.on('error', fail)
+            res.on('aborted', () => fail(new Error('上传响应中断')))
             res.on('data', (c) => chunks.push(c))
             res.on('end', () => {
                 if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -181,9 +189,13 @@ function downloadFromStorage(opts) {
         if (!lib) { reject(new Error('不支持的协议: ' + u.protocol)); return }
         let settled = false
         let out = null
+        let created = false
         const cleanup = () => {
             try { if (out) out.destroy() } catch { /* ignore */ }
-            try { fs.unlinkSync(opts.destPath) } catch { /* ignore */ }
+            // 只删除本次以 wx 成功创建的文件，绝不删除已存在的同名文件
+            if (created) {
+                try { fs.unlinkSync(opts.destPath) } catch { /* ignore */ }
+            }
         }
         const fail = (err) => {
             if (settled) return
@@ -207,8 +219,10 @@ function downloadFromStorage(opts) {
             const total = Number(res.headers['content-length'] || -1)
             let received = 0
             out = fs.createWriteStream(opts.destPath, { flags: 'wx' })
+            out.on('open', () => { created = true })
             out.on('error', fail)
             res.on('error', fail)
+            res.on('aborted', () => fail(new Error('下载响应中断')))
             res.on('data', (chunk) => {
                 received += chunk.length
                 if (typeof opts.onProgress === 'function') opts.onProgress(received, total)

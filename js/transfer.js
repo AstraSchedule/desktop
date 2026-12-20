@@ -58,9 +58,23 @@ function updateCountdown() {
     node.textContent = '有效期剩余 ' + mins + ' 分 ' + String(secs).padStart(2, '0') + ' 秒'
 }
 
+// 轮询每 3 秒推送一次状态；内容未变时跳过重建，变了则重建后恢复焦点，避免键盘用户丢失焦点
+function rebuildList(list, signature, build) {
+    if (list.dataset.sig === signature) return
+    const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null
+    list.dataset.sig = signature
+    list.textContent = ''
+    build()
+    if (focusKey) list.querySelector('[data-key="' + focusKey + '"]')?.focus()
+}
+
 function renderParticipants(state) {
     const list = $('participantList')
-    list.textContent = ''
+    const sig = JSON.stringify([state.participants, !!state.busySend, !!state.session?.active])
+    rebuildList(list, sig, () => buildParticipants(state, list))
+}
+
+function buildParticipants(state, list) {
     const participants = Array.isArray(state.participants) ? state.participants : []
     setHidden($('noParticipants'), participants.length > 0)
     participants.forEach((p) => {
@@ -71,6 +85,7 @@ function renderParticipants(state) {
         row.appendChild(main)
         const btn = el('button', 'small', state.busySend ? '请稍候…' : '选择文件发送')
         btn.type = 'button'
+        btn.dataset.key = 'send-' + p.code
         btn.disabled = !!state.busySend || !state.session?.active
         btn.addEventListener('click', () => { invoke('transfer:send-files', {receiverCode: p.code}) })
         row.appendChild(btn)
@@ -105,6 +120,7 @@ function buildRecordRow(rec, state) {
     const isDownloading = state.downloading?.id === rec.id
     const btn = el('button', 'small secondary', downloadButtonLabel(rec, isDownloading))
     btn.type = 'button'
+    btn.dataset.key = 'dl-' + rec.id
     btn.disabled = !!isDownloading || !!state.downloading
     btn.addEventListener('click', () => { invoke('transfer:download', {itemId: rec.id}) })
     row.appendChild(btn)
@@ -114,10 +130,10 @@ function buildRecordRow(rec, state) {
 
 function renderRecords(state) {
     const list = $('recordList')
-    list.textContent = ''
     const records = Array.isArray(state.records) ? state.records : []
     setHidden($('noRecords'), records.length > 0)
-    records.forEach((rec) => { list.appendChild(buildRecordRow(rec, state)) })
+    const sig = JSON.stringify([records, state.downloading?.id ?? null])
+    rebuildList(list, sig, () => { records.forEach((rec) => { list.appendChild(buildRecordRow(rec, state)) }) })
 }
 
 function renderSession(session) {
