@@ -58,6 +58,11 @@ jobs:
       issues: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # 三个值只在这里定义一次，校验步骤和 PR-Agent 步骤都引用它，避免两处默认值漂移。
+    env:
+      PR_AGENT_MODEL_RESOLVED: ${{ vars.PR_AGENT_MODEL || 'anthropic/gpt-6.3-astra' }}
+      PR_AGENT_FALLBACK_RESOLVED: ${{ vars.PR_AGENT_FALLBACK_MODELS || 'anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5' }}
+      PR_AGENT_NO_TEMP_RESOLVED: ${{ vars.PR_AGENT_NO_TEMPERATURE_MODELS || 'gpt-6.3-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5' }}
     steps:
       # action 按 commit SHA 固定（v0.50.0）。它是 Docker action，运行时镜像由上游
       # action.yaml 指向滚动 tag；若要连镜像一起锁死，改成 docker://pragent/pr-agent@sha256:...
@@ -67,11 +72,13 @@ jobs:
       # 列表里填的是 / 之后的模型名，例如 gpt-6.3-astra。
       - name: 校验模型与 no-temperature 列表一致
         env:
-          MODEL: ${{ vars.PR_AGENT_MODEL || 'anthropic/gpt-6.3-astra' }}
-          FALLBACK: ${{ vars.PR_AGENT_FALLBACK_MODELS || 'anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5' }}
-          NO_TEMP: ${{ vars.PR_AGENT_NO_TEMPERATURE_MODELS || 'gpt-6.3-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5' }}
+          MODEL: ${{ env.PR_AGENT_MODEL_RESOLVED }}
+          FALLBACK: ${{ env.PR_AGENT_FALLBACK_RESOLVED }}
+          NO_TEMP: ${{ env.PR_AGENT_NO_TEMP_RESOLVED }}
         run: |
           missing=""
+          # 去掉空白：组织变量里写成“a, b”（逗号后带空格）也能正确匹配
+          NO_TEMP="$(printf '%s' "$NO_TEMP" | tr -d '[:space:]')"
           for m in $(echo "$MODEL,$FALLBACK" | tr ',' ' '); do
             name="${m##*/}"
             case ",${NO_TEMP}," in *",${name},"*) ;; *) missing="$missing $name" ;; esac
@@ -95,8 +102,8 @@ jobs:
           # 逗号分隔字符串，PR-Agent 内部按逗号切分；不能写成 JSON 数组字面量。
           # 模型名来自组织级 Actions 变量（Settings → Secrets and variables → Actions → Variables），
           # 换模型只需改组织变量，无需逐仓提 PR；变量缺失时回退到下方默认值。
-          CONFIG__MODEL: ${{ vars.PR_AGENT_MODEL || 'anthropic/gpt-6.3-astra' }}
-          CONFIG__FALLBACK_MODELS: ${{ vars.PR_AGENT_FALLBACK_MODELS || 'anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5' }}
+          CONFIG__MODEL: ${{ env.PR_AGENT_MODEL_RESOLVED }}
+          CONFIG__FALLBACK_MODELS: ${{ env.PR_AGENT_FALLBACK_RESOLVED }}
 
           # 这几个模型都不在 PR-Agent 内置 token 表里，缺这个值会直接抛
           # "Unable to resolve a positive input-token limit for model ..."。
@@ -112,7 +119,7 @@ jobs:
           # "Unsupported value: 'temperature' does not support 0.2 with this model"。
           # 这几个模型全部不发送 temperature（实测匹配按 / 后的模型名生效）。
           # 与上面的模型列表保持一致（组织变量 PR_AGENT_NO_TEMPERATURE_MODELS）。
-          CONFIG__NO_TEMPERATURE_MODELS: ${{ vars.PR_AGENT_NO_TEMPERATURE_MODELS || 'gpt-6.3-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5' }}
+          CONFIG__NO_TEMPERATURE_MODELS: ${{ env.PR_AGENT_NO_TEMP_RESOLVED }}
 
           # 只在新 PR 上自动跑 describe + review；improve（生成并推送改进建议）
           # 成本高且会改动 PR 内容，保持手动触发：在评论里发 /improve。
