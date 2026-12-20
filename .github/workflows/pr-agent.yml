@@ -62,6 +62,24 @@ jobs:
       # action 按 commit SHA 固定（v0.50.0）。它是 Docker action，运行时镜像由上游
       # action.yaml 指向滚动 tag；若要连镜像一起锁死，改成 docker://pragent/pr-agent@sha256:...
       # 并自行传 env（见该仓库 SECURITY.md#enhanced-security-with-docker-digest）。
+      # 三个组织变量（PR_AGENT_MODEL / PR_AGENT_FALLBACK_MODELS / PR_AGENT_NO_TEMPERATURE_MODELS）彼此独立回退。
+      # 只改了模型却没同步 no-temperature 列表时，网关会因 temperature=0.2 返回 400；这里提前失败并给出提示。
+      # 列表里填的是 / 之后的模型名，例如 gpt-6.3-astra。
+      - name: 校验模型与 no-temperature 列表一致
+        env:
+          MODEL: ${{ vars.PR_AGENT_MODEL || 'anthropic/gpt-6.3-astra' }}
+          FALLBACK: ${{ vars.PR_AGENT_FALLBACK_MODELS || 'anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5' }}
+          NO_TEMP: ${{ vars.PR_AGENT_NO_TEMPERATURE_MODELS || 'gpt-6.3-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5' }}
+        run: |
+          missing=""
+          for m in $(echo "$MODEL,$FALLBACK" | tr ',' ' '); do
+            name="${m##*/}"
+            case ",${NO_TEMP}," in *",${name},"*) ;; *) missing="$missing $name" ;; esac
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::以下模型未加入组织变量 PR_AGENT_NO_TEMPERATURE_MODELS:$missing（填 / 之后的模型名，逗号分隔）"
+            exit 1
+          fi
       - name: PR-Agent
         uses: The-PR-Agent/pr-agent@e673a02076ce09a4726c3d0c3cc85780e59ca52b
         env:
@@ -82,8 +100,9 @@ jobs:
 
           # 这几个模型都不在 PR-Agent 内置 token 表里，缺这个值会直接抛
           # "Unable to resolve a positive input-token limit for model ..."。
-          # 它只是补上缺失的模型上限；实际输入预算还会被 config.max_model_tokens
-          # （默认 32000）夹紧，所以这里写成与最终生效值一致的 32000，避免误解。
+          # 注意它对所有不在内置表的模型（包括回退模型）统一生效，不会读取提供方的真实上下文窗口；
+          # 实际输入预算还会被 config.max_model_tokens（默认 32000）夹紧，所以这里写成 32000。
+          # 若换用上下文窗口小于 32000 的模型，需要同步调小这个值，否则超长请求会被原样发出。
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: '32000'
 
           CONFIG__RESPONSE_LANGUAGE: zh-CN
