@@ -92,6 +92,7 @@ const {countdownState} = require('./main/countdown/state');
 const {registerCountdownIpc} = require('./main/countdown/ipc');
 const {processCountdownFromSchedule, pushCountdownItems} = require('./main/countdown/service');
 const {showCountdownWindow, hideCountdownWindow} = require('./main/countdown/window');
+const transfer = require('./main/transfer');
 const { OfflineCache } = require('./main/offline-cache');
 
 // 初始化离线缓存
@@ -1264,6 +1265,17 @@ app.whenReady().then(() => {
         return;
     }
     createWindow()
+    transfer.init({
+        app,
+        BrowserWindow,
+        ipcMain,
+        dialog,
+        shell,
+        store,
+        getServer,
+        getProtocols,
+        userAgent: CLIENT_USER_AGENT
+    })
     setUnfreezeTimes(
         store.get('unfreezeStartTime', '2026-12-01 00:00:00'),
         store.get('unfreezeEndTime', '2026-12-31 13:00:00')
@@ -1315,6 +1327,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+    transfer.dispose()
     destroyUnfreezeWindow()
     clientConfig.dispose()
     void statusServer.stop()
@@ -1435,6 +1448,13 @@ ipcMain.on('getWeekIndex', (e, arg) => {
             label: '所在班级',
             click: () => {
                 win.webContents.send('setClass')
+            }
+        },
+        {
+            icon: asset('image', 'toggle.png'),
+            label: '文件传输',
+            click: () => {
+                void transfer.openWindow()
             }
         },
         {
