@@ -141,6 +141,9 @@ function renderSession(session) {
     setHidden($('pairLoading'), !!session)
     setHidden($('pairActive'), !(session && active))
     setHidden($('pairExpired'), !(session && !active))
+    if (session && !active) {
+        $('pairExpiredText').textContent = session.ended ? '配对已结束。需要继续传输时，点击下方按钮生成新的配对码。' : '当前配对已过期，请点击下方按钮刷新配对码。'
+    }
     if (!(session && active)) return
     const qr = $('qrImg')
     if (typeof session.qrDataUrl === 'string' && session.qrDataUrl.indexOf('data:image/') === 0) qr.src = session.qrDataUrl

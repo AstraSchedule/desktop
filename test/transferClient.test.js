@@ -195,3 +195,40 @@ test('createTransferClient 使用 /api/transfer 前缀', async () => {
         server.close()
     }
 })
+
+
+test('createTransferClient 传入设备对象时请求固定发往签发凭证的服务器', async () => {
+    const seen = []
+    const mk = () => startServer((req, res) => {
+        seen.push(req.headers.host + ' ' + req.url + ' ' + (req.headers.authorization || ''))
+        res.writeHead(200, {'Content-Type': 'application/json'})
+        res.end('{}')
+    })
+    const oldServer = await mk()
+    const newServer = await mk()
+    try {
+        let current = baseUrl(newServer)
+        const client = createTransferClient({getBaseUrl: () => current})
+        const device = {token: 'old-token', baseUrl: baseUrl(oldServer)}
+        await client.listRecords(device, 'all')
+        assert.strictEqual(seen.length, 1)
+        assert.ok(seen[0].startsWith('127.0.0.1:' + oldServer.address().port))
+        assert.ok(seen[0].endsWith('Bearer old-token'))
+    } finally {
+        oldServer.close()
+        newServer.close()
+    }
+})
+
+test('uploadToStorage 服务端提前断开时拒绝而不是挂起', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-transfer-'))
+    const filePath = path.join(tmpDir, 'big.bin')
+    fs.writeFileSync(filePath, Buffer.alloc(4 * 1024 * 1024, 1))
+    const server = await startServer((req, res) => { req.socket.destroy() })
+    try {
+        await assert.rejects(() => uploadToStorage({uploadUrl: baseUrl(server) + '/k', filePath, fileSize: 4 * 1024 * 1024}))
+    } finally {
+        server.close()
+        fs.rmSync(tmpDir, {recursive: true, force: true})
+    }
+})

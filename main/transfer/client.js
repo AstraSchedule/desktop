@@ -50,6 +50,7 @@ function requestJson(urlString, options) {
             }
             res.on('error', onBroken)
             res.on('aborted', () => onBroken(new Error('响应中断')))
+            res.on('close', () => { if (!res.complete) onBroken(new Error('响应中断')) })
             res.on('data', (c) => chunks.push(c))
             res.on('end', () => {
                 clearTimeout(deadline)
@@ -64,6 +65,7 @@ function requestJson(urlString, options) {
             })
         })
         const deadline = setTimeout(() => {
+            reject(new Error('请求超时'))
             req.destroy(new Error('请求超时'))
         }, timeoutMs)
         req.on('error', (err) => {
@@ -78,11 +80,14 @@ function requestJson(urlString, options) {
 function createTransferClient(options) {
     const getBaseUrl = options.getBaseUrl
     const userAgent = options.userAgent || ''
+    // token 可以是字符串，也可以是 {token, baseUrl} 设备对象；后者把请求固定到签发该凭证的服务器
     function call(method, pathname, opts) {
         opts = opts || {}
-        return requestJson(getBaseUrl() + '/api' + pathname, {
+        const cred = opts.token
+        const base = (cred && typeof cred === 'object' && cred.baseUrl) || getBaseUrl()
+        return requestJson(base + '/api' + pathname, {
             method,
-            token: opts.token,
+            token: cred && typeof cred === 'object' ? cred.token : cred,
             body: opts.body,
             userAgent,
             timeoutMs: opts.timeoutMs
@@ -153,6 +158,7 @@ function uploadToStorage(opts) {
             const chunks = []
             res.on('error', fail)
             res.on('aborted', () => fail(new Error('上传响应中断')))
+            res.on('close', () => { if (!res.complete) fail(new Error('上传响应中断')) })
             res.on('data', (c) => chunks.push(c))
             res.on('end', () => {
                 if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -166,6 +172,8 @@ function uploadToStorage(opts) {
         req.setTimeout(10 * 60 * 1000, () => req.destroy(new Error('上传超时')))
         req.on('error', fail)
         const stream = fs.createReadStream(opts.filePath)
+        // 请求提前结束（拒绝连接、超时、响应中断）时释放源文件句柄
+        req.on('close', () => stream.destroy())
         stream.on('error', (err) => {
             req.destroy()
             fail(err)

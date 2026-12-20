@@ -88,6 +88,7 @@ function publicState() {
             joinUrl: state.session.joinUrl,
             qrDataUrl: state.session.qrDataUrl,
             active: !!state.session.active,
+            ended: !!state.session.ended,
             host: state.session.host || null
         } : null,
         participants: state.participants.map((p) => ({code: p.code, name: p.name || '', lastSeenAt: p.lastSeenAt})),
@@ -135,7 +136,7 @@ function ensureWindow() {
         const s = state.session
         const d = state.device
         if (s?.active && d) {
-            api.endSession(d.token, s.id).catch(() => {})
+            api.endSession(d, s.id).catch(() => {})
         }
         state.session = null
         state.participants = []
@@ -154,6 +155,16 @@ function ensureWindow() {
     return created
 }
 
+// 服务器切换：丢弃旧服务器上的会话与记录，避免把旧状态展示成新服务器的数据
+function resetForServerChange() {
+    state.device = null
+    state.session = null
+    state.participants = []
+    state.records = []
+    state.processedIds.clear()
+    state.failedDownloads.clear()
+}
+
 function clearStoredDevice() {
     try {
         if (typeof ctx.store.delete === 'function') ctx.store.delete('transferDevice')
@@ -165,13 +176,13 @@ function clearStoredDevice() {
 async function ensureDevice(forceNew) {
     const baseUrl = currentBaseUrl()
     // 设备凭证只属于签发它的服务器：切换服务器后不把旧凭证发给新服务器
-    if (state.device && state.device.baseUrl !== baseUrl) state.device = null
+    if (state.device && state.device.baseUrl !== baseUrl) resetForServerChange()
     if (!forceNew && state.device?.token) return state.device
     if (!forceNew) {
         const saved = ctx.store.get('transferDevice')
         if (saved?.code && saved.token && saved.baseUrl === baseUrl) {
             try {
-                const me = await api.getDevice(saved.token)
+                const me = await api.getDevice(saved)
                 const device = {code: me.code, token: saved.token, name: me.name || '', baseUrl}
                 ctx.store.set('transferDevice', device)
                 state.device = device
@@ -203,7 +214,7 @@ function stopPolling() {
 }
 
 async function refreshRecords(device) {
-    const res = await api.listRecords(device.token, 'all')
+    const res = await api.listRecords(device, 'all')
     state.records = Array.isArray(res?.records) ? res.records : []
 }
 
@@ -221,16 +232,16 @@ async function doNewSession() {
     state.pollError = null
     let device = await ensureDevice()
     if (state.session?.active) {
-        try { await api.endSession(device.token, state.session.id) } catch { /* 旧会话失效不影响新建 */ }
+        try { await api.endSession(device, state.session.id) } catch { /* 旧会话失效不影响新建 */ }
     }
     let res
     try {
-        res = await api.createSession(device.token)
+        res = await api.createSession(device)
     } catch (e) {
         if (e.status !== 401) throw e
         clearStoredDevice()
         device = await ensureDevice(true)
-        res = await api.createSession(device.token)
+        res = await api.createSession(device)
     }
     state.session = {
         id: res.sessionId,
@@ -253,27 +264,33 @@ async function endSession() {
     const session = state.session
     if (!device || !session) return
     try {
-        await api.endSession(device.token, session.id)
+        await api.endSession(device, session.id)
     } catch (e) {
         if (e.status !== 404) state.error = '结束配对失败：' + e.message
     }
-    // 保留会话对象并标记为已结束，界面显示“已过期/刷新配对码”而不是一直“加载中”
+    // 保留会话对象并标记为已结束，界面显示“已过期/刷新配对码”而不是一直“加载中”。
+    // ended 一旦置位不可恢复：结束前已发出的查询返回后也不能把会话改回活动状态。
+    session.ended = true
     session.active = false
     state.participants = []
     pushState()
 }
 
 async function pollSessionInfo(device) {
-    if (!state.session) return
+    const session = state.session
+    if (!session || session.ended) return
     try {
-        const info = await api.getSession(device.token, state.session.id)
-        state.session.active = !!info.active
-        if (info.expiresAt) state.session.expiresAt = info.expiresAt
-        if (info.host) state.session.host = info.host
+        const info = await api.getSession(device, session.id)
+        // 查询期间会话被替换或结束：丢弃旧响应
+        if (state.session !== session || session.ended) return
+        session.active = !!info.active
+        if (info.expiresAt) session.expiresAt = info.expiresAt
+        if (info.host) session.host = info.host
         state.participants = Array.isArray(info.participants) ? info.participants : []
     } catch (e) {
+        if (state.session !== session) return
         if (e.status === 404 || e.status === 410 || e.status === 403) {
-            state.session.active = false
+            session.active = false
             state.participants = []
             return
         }
@@ -285,14 +302,27 @@ async function pollSessionInfo(device) {
     }
 }
 
-async function autoDownloadIncoming(device) {
-    const incoming = state.records.filter((r) =>
-        r?.direction === 'in' && r.uploaded && !r.downloaded &&
-        !state.processedIds.has(r.id) && !state.failedDownloads.has(r.id))
-    for (const rec of incoming) {
-        if (state.downloading) break
-        await downloadRecord(device, rec)
-    }
+// 下载队列与轮询分离：轮询只负责发现新文件，下载在后台串行进行，
+// 大文件下载期间轮询照常刷新参与者与记录。downloadQueueRunning 保证同一时间只有一个下载。
+let downloadQueueRunning = false
+
+function autoDownloadIncoming(device) {
+    if (downloadQueueRunning) return
+    downloadQueueRunning = true
+    void (async () => {
+        try {
+            for (;;) {
+                if (!win || win.isDestroyed() || state.device !== device) break
+                const rec = state.records.find((r) =>
+                    r?.direction === 'in' && r.uploaded && !r.downloaded &&
+                    !state.processedIds.has(r.id) && !state.failedDownloads.has(r.id))
+                if (!rec) break
+                await downloadRecord(device, rec)
+            }
+        } finally {
+            downloadQueueRunning = false
+        }
+    })()
 }
 
 async function pollNow() {
@@ -303,7 +333,7 @@ async function pollNow() {
         await pollSessionInfo(device)
         await refreshRecords(device)
         state.pollError = null
-        await autoDownloadIncoming(device)
+        autoDownloadIncoming(device)
     } catch (e) {
         if (e.status === 401) {
             clearStoredDevice()
@@ -325,7 +355,7 @@ async function downloadRecord(device, rec) {
     state.downloading = {id: rec.id, name: rec.name, received: 0, total: rec.size || 0, percent: 0}
     pushState()
     try {
-        const dl = await api.downloadUrl(device.token, rec.id)
+        const dl = await api.downloadUrl(device, rec.id)
         if (!isHttpUrl(dl?.url)) throw new Error('下载地址无效')
         const dir = getDownloadDir()
         fs.mkdirSync(dir, {recursive: true})
@@ -349,7 +379,7 @@ async function downloadRecord(device, rec) {
                 if (now - lastPush > 120) { lastPush = now; pushState() }
             }
         })
-        try { await api.ackItem(device.token, rec.id) } catch { /* 下载完成后确认失败不阻断落盘结果 */ }
+        try { await api.ackItem(device, rec.id) } catch { /* 下载完成后确认失败不阻断落盘结果 */ }
         const item = state.records.find((r) => r.id === rec.id)
         if (item) item.downloaded = true
         state.downloading = null
@@ -407,7 +437,7 @@ async function pickAndSend(receiverCode) {
             receiverCode: code,
             files: metas.map((m) => ({name: m.name, size: m.size, mime: 'application/octet-stream'}))
         }
-        const res = await api.sendItems(device.token, payload)
+        const res = await api.sendItems(device, payload)
         const items = res?.items || []
         for (let i = 0; i < metas.length; i++) {
             const meta = metas[i]
@@ -431,7 +461,7 @@ async function pickAndSend(receiverCode) {
             })
             if (state.sending) state.sending.percent = 100
             pushState()
-            await api.confirmItem(device.token, item.id)
+            await api.confirmItem(device, item.id)
         }
         await refreshRecords(device)
     } catch (e) {
