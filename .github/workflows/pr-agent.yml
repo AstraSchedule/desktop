@@ -58,10 +58,58 @@ jobs:
       issues: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # 三个值只在这里定义一次，校验步骤和 PR-Agent 步骤都引用它，避免两处默认值漂移。
+    env:
+      PR_AGENT_MODEL_RESOLVED: ${{ vars.PR_AGENT_MODEL || 'anthropic/gpt-6.3-astra' }}
+      PR_AGENT_FALLBACK_RESOLVED: ${{ vars.PR_AGENT_FALLBACK_MODELS || 'anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5' }}
+      PR_AGENT_NO_TEMP_RESOLVED: ${{ vars.PR_AGENT_NO_TEMPERATURE_MODELS || 'gpt-6.3-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5' }}
     steps:
       # action 按 commit SHA 固定（v0.50.0）。它是 Docker action，运行时镜像由上游
       # action.yaml 指向滚动 tag；若要连镜像一起锁死，改成 docker://pragent/pr-agent@sha256:...
       # 并自行传 env（见该仓库 SECURITY.md#enhanced-security-with-docker-digest）。
+      # 三个组织变量（PR_AGENT_MODEL / PR_AGENT_FALLBACK_MODELS / PR_AGENT_NO_TEMPERATURE_MODELS）彼此独立回退。
+      # 只改了模型却没同步 no-temperature 列表时，网关会因 temperature=0.2 返回 400；这里提前失败并给出提示。
+      # 解析与匹配规则与固定版本的 PR-Agent 保持一致（litellm_ai_handler.py 的 _coerce_string_list_config 与
+      # no_temperature 判断）：支持逗号分隔或 JSON 列表，逐项去掉两端空白；条目可写裸名（gpt-6.3-astra）
+      # 或全名（anthropic/gpt-6.3-astra），按“相等或以 /条目 结尾”匹配。条目内部含空白会直接报错。
+      # 规范化后的三个值写回 GITHUB_ENV，PR-Agent 步骤读到的就是这里校验过的同一份值。
+      - name: 校验模型与 no-temperature 列表一致
+        shell: python
+        run: |
+          import json, os, sys
+          def parse(name, raw, single=False):
+              raw = (raw or '').strip()
+              if single:
+                  items = [raw] if raw else []
+              elif raw.startswith('[') and raw.endswith(']'):
+                  try:
+                      items = json.loads(raw)
+                  except ValueError:
+                      sys.exit(f'::error::{name} 不是合法的 JSON 列表')
+                  if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+                      sys.exit(f'::error::{name} 必须是字符串列表')
+              else:
+                  items = raw.split(',')
+              items = [x.strip() for x in items if x.strip()]
+              bad = [x for x in items if any(c.isspace() for c in x)]
+              if bad:
+                  sys.exit(f'::error::{name} 中的条目不能包含空白：{bad}')
+              return items
+          model = parse('PR_AGENT_MODEL', os.environ['PR_AGENT_MODEL_RESOLVED'], single=True)
+          fallback = parse('PR_AGENT_FALLBACK_MODELS', os.environ['PR_AGENT_FALLBACK_RESOLVED'])
+          no_temp = parse('PR_AGENT_NO_TEMPERATURE_MODELS', os.environ['PR_AGENT_NO_TEMP_RESOLVED'])
+          if not model:
+              sys.exit('::error::PR_AGENT_MODEL 不能为空')
+          def covered(m):
+              return any(m == n or m.endswith('/' + n) for n in no_temp)
+          missing = [m for m in model + fallback if not covered(m)]
+          if missing:
+              sys.exit('::error::以下模型未被 PR_AGENT_NO_TEMPERATURE_MODELS 覆盖：' + ', '.join(missing)
+                       + '（可填 / 之后的模型名或完整名，逗号分隔）')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write('PR_AGENT_MODEL_RESOLVED=' + model[0] + '\n')
+              f.write('PR_AGENT_FALLBACK_RESOLVED=' + ','.join(fallback) + '\n')
+              f.write('PR_AGENT_NO_TEMP_RESOLVED=' + ','.join(no_temp) + '\n')
       - name: PR-Agent
         uses: The-PR-Agent/pr-agent@e673a02076ce09a4726c3d0c3cc85780e59ca52b
         env:
@@ -75,13 +123,16 @@ jobs:
 
           # 依次回退：主模型失败（限流/超时/5xx）后自动尝试下一个。
           # 逗号分隔字符串，PR-Agent 内部按逗号切分；不能写成 JSON 数组字面量。
-          CONFIG__MODEL: anthropic/gpt-6.2-astra
-          CONFIG__FALLBACK_MODELS: anthropic/gemini-4-neon,anthropic/claude-opus-5-5,anthropic/claude-sonnet-5-5
+          # 模型名来自组织级 Actions 变量（Settings → Secrets and variables → Actions → Variables），
+          # 换模型只需改组织变量，无需逐仓提 PR；变量缺失时回退到下方默认值。
+          CONFIG__MODEL: ${{ env.PR_AGENT_MODEL_RESOLVED }}
+          CONFIG__FALLBACK_MODELS: ${{ env.PR_AGENT_FALLBACK_RESOLVED }}
 
           # 这几个模型都不在 PR-Agent 内置 token 表里，缺这个值会直接抛
           # "Unable to resolve a positive input-token limit for model ..."。
-          # 它只是补上缺失的模型上限；实际输入预算还会被 config.max_model_tokens
-          # （默认 32000）夹紧，所以这里写成与最终生效值一致的 32000，避免误解。
+          # 注意它对所有不在内置表的模型（包括回退模型）统一生效，不会读取提供方的真实上下文窗口；
+          # 实际输入预算还会被 config.max_model_tokens（默认 32000）夹紧，所以这里写成 32000。
+          # 若换用上下文窗口小于 32000 的模型，需要同步调小这个值，否则超长请求会被原样发出。
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: '32000'
 
           CONFIG__RESPONSE_LANGUAGE: zh-CN
@@ -90,7 +141,8 @@ jobs:
           # 但本网关的模型只接受默认值 1，会直接 400：
           # "Unsupported value: 'temperature' does not support 0.2 with this model"。
           # 这几个模型全部不发送 temperature（实测匹配按 / 后的模型名生效）。
-          CONFIG__NO_TEMPERATURE_MODELS: gpt-6.2-astra,gemini-4-neon,claude-opus-5-5,claude-sonnet-5-5
+          # 与上面的模型列表保持一致（组织变量 PR_AGENT_NO_TEMPERATURE_MODELS）。
+          CONFIG__NO_TEMPERATURE_MODELS: ${{ env.PR_AGENT_NO_TEMP_RESOLVED }}
 
           # 只在新 PR 上自动跑 describe + review；improve（生成并推送改进建议）
           # 成本高且会改动 PR 内容，保持手动触发：在评论里发 /improve。
