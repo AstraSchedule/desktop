@@ -141,6 +141,7 @@ function ensureWindow() {
         state.session = null
         state.participants = []
         state.records = []
+        sendRun++ // 作废进行中的发送，旧任务不再修改新窗口的进度与发送锁
         state.sending = null
         state.downloading = null
         state.lastReceived = null
@@ -165,6 +166,14 @@ function resetForServerChange() {
     state.failedDownloads.clear()
 }
 
+// 切换服务器会清空会话；窗口仍打开时在新服务器上自动建立配对，避免界面一直停在“正在准备”。
+function scheduleSessionAfterServerChange() {
+    setTimeout(() => {
+        if (!win || win.isDestroyed() || state.session) return
+        newSession().catch((e) => { state.error = '创建配对失败：' + e.message; pushState() })
+    }, 0)
+}
+
 function clearStoredDevice() {
     try {
         if (typeof ctx.store.delete === 'function') ctx.store.delete('transferDevice')
@@ -176,8 +185,13 @@ function clearStoredDevice() {
 async function ensureDevice(forceNew) {
     const baseUrl = currentBaseUrl()
     // 设备凭证只属于签发它的服务器：切换服务器后不把旧凭证发给新服务器
-    if (state.device && state.device.baseUrl !== baseUrl) resetForServerChange()
+    let serverChanged = false
+    if (state.device && state.device.baseUrl !== baseUrl) {
+        resetForServerChange()
+        serverChanged = true
+    }
     if (!forceNew && state.device?.token) return state.device
+    if (serverChanged) scheduleSessionAfterServerChange()
     if (!forceNew) {
         const saved = ctx.store.get('transferDevice')
         if (saved?.code && saved.token && saved.baseUrl === baseUrl) {
@@ -215,6 +229,8 @@ function stopPolling() {
 
 async function refreshRecords(device) {
     const res = await api.listRecords(device, 'all')
+    // 请求期间切换了服务器或重新注册：丢弃属于旧设备的结果，不覆盖新服务器的界面
+    if (state.device !== device) return
     state.records = Array.isArray(res?.records) ? res.records : []
 }
 
@@ -266,9 +282,14 @@ async function endSession() {
     try {
         await api.endSession(device, session.id)
     } catch (e) {
-        if (e.status !== 404) state.error = '结束配对失败：' + e.message
+        // 只有服务端确认会话不存在（404/410）才视为已结束；网络等其他失败保留会话，允许重试
+        if (e.status !== 404 && e.status !== 410) {
+            state.error = '结束配对失败：' + e.message
+            pushState()
+            return
+        }
     }
-    // 保留会话对象并标记为已结束，界面显示“已过期/刷新配对码”而不是一直“加载中”。
+    // 保留会话对象并标记为已结束，界面显示“已结束/刷新配对码”而不是一直“加载中”。
     // ended 一旦置位不可恢复：结束前已发出的查询返回后也不能把会话改回活动状态。
     session.ended = true
     session.active = false
@@ -312,7 +333,8 @@ function autoDownloadIncoming(device) {
     void (async () => {
         try {
             for (;;) {
-                if (!win || win.isDestroyed() || state.device !== device) break
+                // 手动下载占用时退出，交给后续轮询继续；否则 downloadRecord 立即返回会造成空转
+                if (!win || win.isDestroyed() || state.device !== device || state.downloading) break
                 const rec = state.records.find((r) =>
                     r?.direction === 'in' && r.uploaded && !r.downloaded &&
                     !state.processedIds.has(r.id) && !state.failedDownloads.has(r.id))
@@ -408,6 +430,9 @@ async function manualDownload(itemId) {
     }
 }
 
+// 每次实际启动的发送分配一个运行标识；关闭窗口会使 sendRun 失效，旧任务之后不再写共享状态
+let sendRun = 0
+
 async function pickAndSend(receiverCode) {
     if (state.busySend) return
     state.error = null
@@ -420,6 +445,8 @@ async function pickAndSend(receiverCode) {
     }
     if (!state.participants.some((p) => p.code === code)) { state.error = '接收设备不在当前配对会话中'; pushState(); return }
     state.busySend = true
+    const run = ++sendRun
+    const owns = () => run === sendRun
     pushState()
     try {
         const picked = await ctx.dialog.showOpenDialog(win, {
@@ -443,6 +470,7 @@ async function pickAndSend(receiverCode) {
             const meta = metas[i]
             const item = items[i]
             if (!item) throw new Error('服务端未返回上传凭证')
+            if (!owns()) return
             state.sending = {index: i, total: metas.length, name: meta.name, percent: 0}
             pushState()
             let lastPush = 0
@@ -453,23 +481,25 @@ async function pickAndSend(receiverCode) {
                 fileSize: meta.size,
                 userAgent: ctx.userAgent || '',
                 onProgress: (ratio) => {
-                    if (!state.sending) return
+                    if (!owns() || !state.sending) return
                     state.sending.percent = Math.round(ratio * 100)
                     const now = Date.now()
                     if (now - lastPush > 120) { lastPush = now; pushState() }
                 }
             })
-            if (state.sending) state.sending.percent = 100
+            if (owns() && state.sending) state.sending.percent = 100
             pushState()
             await api.confirmItem(device, item.id)
         }
-        await refreshRecords(device)
+        if (owns()) await refreshRecords(device)
     } catch (e) {
-        state.error = '发送失败：' + e.message
+        if (owns()) state.error = '发送失败：' + e.message
     } finally {
-        state.sending = null
-        state.busySend = false
-        pushState()
+        if (owns()) {
+            state.sending = null
+            state.busySend = false
+            pushState()
+        }
     }
 }
 

@@ -198,17 +198,23 @@ function downloadFromStorage(opts) {
         let settled = false
         let out = null
         let created = false
-        const cleanup = () => {
-            try { if (out) out.destroy() } catch { /* ignore */ }
-            // 只删除本次以 wx 成功创建的文件，绝不删除已存在的同名文件
-            if (created) {
+        let failed = false
+        // 只删除本次以 wx 成功创建的文件，绝不删除已存在的同名文件。
+        // 删除放在写入流 close（文件描述符释放）之后：Windows 上文件仍打开时删除会失败；
+        // 失败若早于 open 完成，也会在 open 之后、close 时补删。
+        const removeIfOurs = () => {
+            if (failed && created) {
                 try { fs.unlinkSync(opts.destPath) } catch { /* ignore */ }
             }
         }
         const fail = (err) => {
             if (settled) return
             settled = true
-            cleanup()
+            failed = true
+            if (out) {
+                if (out.closed) removeIfOurs()
+                else out.destroy()
+            }
             reject(err)
         }
         const req = lib.request({
@@ -228,6 +234,7 @@ function downloadFromStorage(opts) {
             let received = 0
             out = fs.createWriteStream(opts.destPath, { flags: 'wx' })
             out.on('open', () => { created = true })
+            out.on('close', removeIfOurs)
             out.on('error', fail)
             res.on('error', fail)
             res.on('aborted', () => fail(new Error('下载响应中断')))

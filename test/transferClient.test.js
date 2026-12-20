@@ -232,3 +232,23 @@ test('uploadToStorage 服务端提前断开时拒绝而不是挂起', async () =
         fs.rmSync(tmpDir, {recursive: true, force: true})
     }
 })
+
+
+test('downloadFromStorage 中途失败时删除本次创建的残缺文件', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-transfer-'))
+    const destPath = path.join(tmpDir, 'partial.bin')
+    const server = await startServer((req, res) => {
+        res.writeHead(200, {'Content-Length': '100'})
+        res.write('abc')
+        setImmediate(() => res.socket.destroy())
+    })
+    try {
+        await assert.rejects(() => downloadFromStorage({url: baseUrl(server) + '/f', destPath}))
+        // 删除在写入流 close 之后进行，稍等让 close 事件完成
+        for (let i = 0; i < 50 && fs.existsSync(destPath); i++) await new Promise((r) => setTimeout(r, 10))
+        assert.strictEqual(fs.existsSync(destPath), false)
+    } finally {
+        server.close()
+        fs.rmSync(tmpDir, {recursive: true, force: true})
+    }
+})
