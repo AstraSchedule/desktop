@@ -17,6 +17,7 @@ const {clientUserAgent} = require('./main/client-ua');
 const {createStatusServer} = require('./main/status-server');
 const { createUnfreezeWindow, toggleUnfreezeWindow, destroyUnfreezeWindow, forwardClassStatus, setUnfreezeTimes, getUnfreezeTimes, setBusyHideEnabled } = require('./main/unfreeze/window');
 const { toLocalInput, fromLocalInput } = require('./main/unfreeze/time');
+const { ensureTopmost } = require('./main/topmost-guard');
 
 // 安装器可在安装目录写入一次性初始化文件。仅打包应用读取，避免开发目录中的文件
 // 意外影响开发配置；导入成功后删除文件，后续运行完全依赖 electron-store。
@@ -113,6 +114,8 @@ let tray;
 let form;
 let win;
 let template = []
+let topmostWatchdog = null
+const TOPMOST_WATCHDOG_INTERVAL_MS = 2000
 // 统一资源路径解析，兼容 asar
 const asset = (...p) => path.join(__dirname, ...p)
 
@@ -1264,6 +1267,9 @@ app.whenReady().then(() => {
         return;
     }
     createWindow()
+    topmostWatchdog = setInterval(() => {
+        ensureTopmost(win, clientConfig.effective('isWindowAlwaysOnTop', store.get('isWindowAlwaysOnTop', true)))
+    }, TOPMOST_WATCHDOG_INTERVAL_MS)
     setUnfreezeTimes(
         store.get('unfreezeStartTime', '2026-12-01 00:00:00'),
         store.get('unfreezeEndTime', '2026-12-31 13:00:00')
@@ -1315,6 +1321,10 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+    if (topmostWatchdog) {
+        clearInterval(topmostWatchdog)
+        topmostWatchdog = null
+    }
     destroyUnfreezeWindow()
     clientConfig.dispose()
     void statusServer.stop()
