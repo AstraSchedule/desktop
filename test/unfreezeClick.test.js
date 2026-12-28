@@ -93,3 +93,55 @@ test('改时间到过去时，完成态会停止正在播放的音频', () => {
     assert.strictEqual(s.audio.paused, true, '进入完成态应暂停音频')
     assert.strictEqual(s.countdownEl.style.display, 'none')
 })
+
+test('提前 10 秒恒定预播，归零后 60 秒平滑恢复原声且不重播', () => {
+    const { ctx, audio, handlers, countdownEl } = loadWithInit('2026-12-30T12:00:00')
+    const end = Date.parse('2026-12-30T12:01:00')
+    let frame
+    ctx.requestAnimationFrame = fn => { frame = fn; return 1 }
+    const tick = elapsed => {
+        ctx.Date.now = () => end + elapsed
+        const next = frame
+        frame = null
+        next()
+    }
+    let plays = 0
+    audio.play = async () => { plays++ }
+    const filter = { frequency: {}, connect() {} }
+    ctx.window.AudioContext = class {
+        sampleRate = 48000
+        createBiquadFilter() { filter.context = this; return filter }
+        createMediaElementSource() { return { connect(node) { assert.strictEqual(node, filter) } } }
+    }
+    applyConfig(handlers, '2026-12-30 11:00:00', '2026-12-30 12:01:00')
+
+    tick(-10001)
+    assert.strictEqual(plays, 0)
+    for (const ms of [-10000, -5000, -1, 0]) {
+        if (ms === 0) audio.currentTime = 9.99
+        tick(ms)
+        assert.strictEqual(audio.volume, 0.05)
+        assert.strictEqual(filter.frequency.value, 900)
+    }
+    assert.strictEqual(filter.type, 'lowpass')
+    assert.strictEqual(plays, 1)
+    assert.strictEqual(audio.paused, false)
+    assert.strictEqual(audio.currentTime, 9.99)
+    assert.strictEqual(audio.loop, false)
+    assert.strictEqual(countdownEl.style.display, 'none')
+
+    for (const ms of [1000, 15000, 30000, 45000, 59000]) {
+        const volume = audio.volume
+        const cutoff = filter.frequency.value
+        tick(ms)
+        assert.ok(audio.volume > volume && audio.volume < 1)
+        assert.ok(filter.frequency.value > cutoff && filter.frequency.value < 24000)
+    }
+    tick(60000)
+    assert.strictEqual(audio.volume, 1)
+    assert.strictEqual(filter.frequency.value, 24000)
+    assert.strictEqual(plays, 1)
+    assert.strictEqual(audio.paused, false)
+    assert.strictEqual(audio.currentTime, 9.99)
+    assert.strictEqual(frame, null)
+})
