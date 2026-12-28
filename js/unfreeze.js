@@ -194,6 +194,7 @@ function updateAnimation() {
         audio.loop = false;
         animationFrame = null;
         if (leadInStarted && isPlaying) fadeToOriginal();
+        else if (isPlaying) pauseAudio();
         return;
     }
     if (remaining <= LEAD_IN_MS) {

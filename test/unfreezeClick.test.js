@@ -145,3 +145,22 @@ test('提前 10 秒恒定预播，归零后 60 秒平滑恢复原声且不重播
     assert.strictEqual(audio.currentTime, 9.99)
     assert.strictEqual(frame, null)
 })
+test('手动播放跳过预播并越过归零时安全停止', () => {
+    const { ctx, audio, handlers, container } = loadWithInit('2026-12-30T12:00:00')
+    const end = Date.parse('2026-12-30T12:01:00')
+    let frame
+    ctx.requestAnimationFrame = fn => { frame = fn; return 1 }
+    ctx.Date.now = () => end - 11_000
+    applyConfig(handlers, '2026-12-30 11:00:00', '2026-12-30 12:01:00')
+    container.click()
+    assert.strictEqual(audio.played, true)
+
+    ctx.Date.now = () => end + 1
+    const endFrame = frame
+    frame = null
+    endFrame()
+    assert.strictEqual(audio.paused, true)
+    assert.strictEqual(audio.currentTime, 0)
+    assert.strictEqual(audio.loop, false)
+    assert.strictEqual(frame, null)
+})
