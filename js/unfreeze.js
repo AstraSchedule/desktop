@@ -10,11 +10,17 @@ let UNFREEZE_END_TIME = DEFAULT_UNFREEZE_END_TIME;
 
 // 音量配置
 const VOLUME_MIN = 0;    // 最小音量（0%）
-const VOLUME_MAX = 0.5;  // 最大音量（50%）
+const VOLUME_MAX = 0.5;  // 解冻前播放上限（50%）
+const ORIGINAL_VOLUME = 1; // 解冻完成后恢复原声
 
 let startLayer = null;
 let animationFrame = null;
-let hasUnfreezeCompleted = false;
+const LEAD_IN_MS = 10_000;
+const LEAD_IN_VOLUME = 0.05;
+const LEAD_IN_CUTOFF_HZ = 900;
+const FADE_IN_MS = 60_000;
+let leadInStarted = false;
+let lowpass = null;
 
 // 音频播放相关
 let audio = null;
@@ -86,8 +92,7 @@ ipcRenderer.on('unfreeze-busy-hide', (e, enabled) => {
     applyBusyVisibility();
 });
 
-function getUnfreezeProgress() {
-    const now = Date.now();
+function getUnfreezeProgress(now = Date.now()) {
     const startTime = parseTime(UNFREEZE_START_TIME);
     const endTime = parseTime(UNFREEZE_END_TIME);
 
@@ -100,14 +105,11 @@ function getUnfreezeProgress() {
     }
 }
 
-function updateCountdown() {
-    const now = Date.now();
-    const endTime = parseTime(UNFREEZE_END_TIME);
+function updateCountdown(remaining, progress) {
     const countdownEl = document.getElementById('countdown');
 
     if (!countdownEl) return;
 
-    const remaining = endTime - now;
     if (remaining <= 0) {
         countdownEl.style.display = 'none';
         return;
@@ -118,7 +120,7 @@ function updateCountdown() {
     const minutes = Math.floor((remaining % (1000 * 60 * 60)) / (1000 * 60));
     const seconds = Math.floor((remaining % (1000 * 60)) / 1000);
 
-    const progressPercent = Math.floor(getUnfreezeProgress() * 100);
+    const progressPercent = Math.floor(progress * 100);
 
     let timeText = '';
     if (days > 0) {
@@ -132,29 +134,73 @@ function updateCountdown() {
     countdownEl.textContent = timeText + ' ' + progressPercent + '%';
 }
 
-function onUnfreezeComplete() {
-    // 解冻完成：停在 end 图，隐藏倒计时，停止音频（video 版本已移除）
-    console.log('[Unfreeze] Unfreeze complete');
-    pauseAudio();
-    const countdownEl = document.getElementById('countdown');
-    if (countdownEl) countdownEl.style.display = 'none';
+// 每个媒体元素只能绑定一次 Web Audio 音源。渐强期间只调截止频率，不重启播放器。
+function setMuffled(enabled) {
+    if (enabled && !lowpass && window.AudioContext) {
+        try {
+            const context = new window.AudioContext();
+            const filter = context.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.connect(context.destination);
+            context.createMediaElementSource(audio).connect(filter);
+            lowpass = filter;
+        } catch (err) {
+            console.warn('[Unfreeze] Lowpass unavailable:', err);
+        }
+    }
+    if (lowpass) {
+        lowpass.frequency.value = enabled ? LEAD_IN_CUTOFF_HZ : lowpass.context.sampleRate / 2;
+    }
+}
+
+function startLeadIn() {
+    if (leadInStarted || document.hidden || shouldDisableClick() || (busyHideEnabled && isBusyNow)) return;
+    leadInStarted = true;
+    audio.volume = LEAD_IN_VOLUME;
+    setMuffled(true);
+    if (!isPlaying) toggleAudio();
+}
+
+// 归零前保持固定预播音效。归零后按实际经过时间缓入缓出，音量和频率按比例变化。
+function fadeToOriginal() {
+    const elapsed = Date.now() - parseTime(UNFREEZE_END_TIME);
+    if (!isPlaying || elapsed >= FADE_IN_MS) {
+        setMuffled(false);
+        audio.volume = ORIGINAL_VOLUME;
+        animationFrame = null;
+        return;
+    }
+
+    const t = Math.max(0, elapsed / FADE_IN_MS);
+    const mix = t * t * (3 - 2 * t);
+    audio.volume = LEAD_IN_VOLUME * (ORIGINAL_VOLUME / LEAD_IN_VOLUME) ** mix;
+    if (lowpass) {
+        const nyquist = lowpass.context.sampleRate / 2;
+        lowpass.frequency.value = LEAD_IN_CUTOFF_HZ * (nyquist / LEAD_IN_CUTOFF_HZ) ** mix;
+    }
+    animationFrame = requestAnimationFrame(fadeToOriginal);
 }
 
 function updateAnimation() {
-    const progress = getUnfreezeProgress();
+    const now = Date.now();
+    const remaining = parseTime(UNFREEZE_END_TIME) - now;
+    const progress = getUnfreezeProgress(now);
 
     // 从上到下逐渐隐藏 start 层：clip-path inset(0) -> inset(100%)
     startLayer.style.clipPath = 'inset(' + (progress * 100) + '% 0 0 0)';
-    updateCountdown();
+    updateCountdown(remaining, progress);
 
-    // 音量随解冻进度渐增
-    if (audio && isPlaying && progress < 1) {
-        audio.volume = VOLUME_MIN + (VOLUME_MAX - VOLUME_MIN) * progress;
+    if (remaining <= 0) {
+        audio.loop = false;
+        animationFrame = null;
+        if (leadInStarted && isPlaying) fadeToOriginal();
+        else if (isPlaying) pauseAudio();
+        return;
     }
-
-    if (progress >= 1 && !hasUnfreezeCompleted) {
-        hasUnfreezeCompleted = true;
-        onUnfreezeComplete();
+    if (remaining <= LEAD_IN_MS) {
+        startLeadIn();
+    } else if (isPlaying) {
+        audio.volume = VOLUME_MIN + (VOLUME_MAX - VOLUME_MIN) * progress;
     }
 
     animationFrame = requestAnimationFrame(updateAnimation);
@@ -164,6 +210,10 @@ function initAudio() {
     audio = new Audio('audio/恭喜发财.mp3');
     audio.loop = true;
     audio.volume = VOLUME_MIN;
+    audio.onended = () => { isPlaying = false; };
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && leadInStarted) pauseAudio();
+    });
 }
 
 function toggleAudio() {
@@ -173,9 +223,14 @@ function toggleAudio() {
         isPlaying = false;
         console.log('[Unfreeze] Audio paused');
     } else {
-        audio.play().catch((err) => console.warn('[Unfreeze] Audio play failed:', err?.message || err));
+        if (lowpass?.context.state === 'suspended') {
+            lowpass.context.resume().catch((err) => console.warn('[Unfreeze] Resume failed:', err));
+        }
         isPlaying = true;
-        console.log('[Unfreeze] Audio played');
+        audio.play().catch((err) => {
+            if (audio.paused) isPlaying = false;
+            console.warn('[Unfreeze] Audio play failed:', err?.message || err);
+        });
     }
 }
 
@@ -188,6 +243,7 @@ function handleContainerClick() {
     }
     if (getUnfreezeProgress() >= 1) {
         console.log('[Unfreeze] Unfreeze complete, opening video link');
+        pauseAudio();
         ipcRenderer.send('unfreeze-open-video');
         return;
     }
@@ -209,16 +265,7 @@ function init() {
         container.style.cursor = 'pointer';
     }
 
-    // 启动时已过解冻时间：直接显示 end 图
-    const progress = getUnfreezeProgress();
-    if (progress >= 1) {
-        hasUnfreezeCompleted = true;
-        const countdownEl = document.getElementById('countdown');
-        if (countdownEl) countdownEl.style.display = 'none';
-        startLayer.style.clipPath = 'inset(100% 0 0 0)';
-    } else {
-        updateAnimation();
-    }
+    updateAnimation();
 
     lastClassStatusType = classStatus.type;
     console.log('[Unfreeze] Animation started');
@@ -230,20 +277,19 @@ function init() {
 ipcRenderer.on('unfreeze-config', (e, config) => {
     if (!config?.startTime || !config?.endTime) return;
     UNFREEZE_START_TIME = normalizeTime(config.startTime, DEFAULT_UNFREEZE_START_TIME);
-    UNFREEZE_END_TIME = normalizeTime(config.endTime, DEFAULT_UNFREEZE_END_TIME);
-    hasUnfreezeCompleted = false;
-    if (animationFrame) cancelAnimationFrame(animationFrame);
+    const endTime = normalizeTime(config.endTime, DEFAULT_UNFREEZE_END_TIME);
+    if (endTime !== UNFREEZE_END_TIME) {
+        // 改期不是自然归零：取消旧的自动播放，已过期的时间不补播。
+        if (leadInStarted || parseTime(endTime) <= Date.now()) pauseAudio();
+        leadInStarted = false;
+        setMuffled(false);
+        audio.loop = true;
+        UNFREEZE_END_TIME = endTime;
+    }
+    if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     const countdownEl = document.getElementById('countdown');
     if (countdownEl) countdownEl.style.display = '';
-    const progress = getUnfreezeProgress();
-    if (progress >= 1) {
-        hasUnfreezeCompleted = true;
-        onUnfreezeComplete();
-        startLayer.style.clipPath = 'inset(100% 0 0 0)';
-    } else {
-        startLayer.style.clipPath = 'inset(0% 0 0 0)';
-        updateAnimation();
-    }
+    updateAnimation();
     console.log('[Unfreeze] Config applied:', UNFREEZE_START_TIME, '->', UNFREEZE_END_TIME);
 });
 
